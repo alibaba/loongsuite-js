@@ -2129,6 +2129,16 @@ const armsTracePlugin: OpenClawPlugin = {
       );
     }
 
+    const flushAgentEndSafely = async (): Promise<void> => {
+      try {
+        await exporter.flush();
+      } catch (error) {
+        api.logger.warn(
+          `[ArmsTrace] agent_end flush failed; telemetry dropped: ${String(error)}`,
+        );
+      }
+    };
+
     // -- Hook: agent_end ----------------------------------------------------
 
     if (shouldHookEnabled("agent_end")) {
@@ -2331,13 +2341,13 @@ const armsTracePlugin: OpenClawPlugin = {
               cleanupPendingToolCallsForRun(rootCtx.runId || ctx.runId);
               cleanupContextIdentity(rootCtx);
 
-              await exporter.flush();
+              await flushAgentEndSafely();
               exporter.endTrace();
             }, 100);
           } else {
             cleanupPendingToolCallsForRun(rootCtx.runId || ctx.runId);
             cleanupContextIdentity(rootCtx);
-            await exporter.flush();
+            await flushAgentEndSafely();
             exporter.endTrace();
           }
         },

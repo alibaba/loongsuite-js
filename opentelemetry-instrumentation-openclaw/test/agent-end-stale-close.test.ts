@@ -72,6 +72,7 @@ vi.mock("@opentelemetry/semantic-conventions", () => ({
 }));
 
 const { default: armsTracePlugin } = await import("../src/index.js");
+const { ArmsExporter } = await import("../src/arms-exporter.js");
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -110,6 +111,7 @@ const warnMessages = (api: ReturnType<typeof makeApi>) =>
 describe("agent_end stale-close fix", () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("recovers ENTRY/AGENT via runId when agent_end lands on a mismatched channel", async () => {
@@ -192,6 +194,93 @@ describe("agent_end stale-close fix", () => {
 
     expect(infoMessages(api).filter((m) => m.includes("recovered context via runId")).length).toBe(0);
     expect(infoMessages(api).filter((m) => m.includes("Ended root span")).length).toBe(1);
+  });
+
+  it("keeps the direct agent_end path fail-open when flush rejects", async () => {
+    const flush = vi
+      .spyOn(ArmsExporter.prototype, "flush")
+      .mockRejectedValueOnce([new Error("Request timed out")]);
+    const endTrace = vi.spyOn(ArmsExporter.prototype, "endTrace");
+    const api = makeApi();
+    armsTracePlugin.activate(api);
+
+    const agentEnd = getHandler(api, "agent_end");
+
+    await expect(
+      agentEnd(
+        { messages: [], success: true, durationMs: 10 },
+        { sessionKey: "direct-flush-failure", agentId: "main" },
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(flush).toHaveBeenCalledOnce();
+    expect(endTrace).toHaveBeenCalledOnce();
+    expect(warnMessages(api)).toContainEqual(
+      expect.stringContaining("agent_end flush failed"),
+    );
+    expect(warnMessages(api)).toContainEqual(
+      expect.stringContaining("Request timed out"),
+    );
+  });
+
+  it("keeps the deferred agent_end path fail-open when flush rejects", async () => {
+    vi.useFakeTimers();
+    const flush = vi
+      .spyOn(ArmsExporter.prototype, "flush")
+      .mockRejectedValueOnce([new Error("Request timed out")]);
+    const endTrace = vi.spyOn(ArmsExporter.prototype, "endTrace");
+    const api = makeApi();
+    armsTracePlugin.activate(api);
+
+    const llmInput = getHandler(api, "llm_input");
+    const llmOutput = getHandler(api, "llm_output");
+    const agentEnd = getHandler(api, "agent_end");
+    const runId = "deferred-flush-failure";
+    const hookCtx = {
+      sessionKey: runId,
+      sessionId: runId,
+      runId,
+      agentId: "main",
+    };
+
+    await llmInput(
+      {
+        runId,
+        sessionId: runId,
+        provider: "openai",
+        model: "test-model",
+        prompt: "test",
+        historyMessages: [],
+        imagesCount: 0,
+      },
+      hookCtx,
+    );
+    await llmOutput(
+      {
+        runId,
+        sessionId: runId,
+        provider: "openai",
+        model: "test-model",
+        assistantTexts: ["done"],
+        usage: { input: 1, output: 1 },
+      },
+      hookCtx,
+    );
+    await agentEnd(
+      { messages: [], success: true, durationMs: 10, runId },
+      hookCtx,
+    );
+
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(flush).toHaveBeenCalledOnce();
+    expect(endTrace).toHaveBeenCalledOnce();
+    expect(warnMessages(api)).toContainEqual(
+      expect.stringContaining("agent_end flush failed"),
+    );
+    expect(warnMessages(api)).toContainEqual(
+      expect.stringContaining("Request timed out"),
+    );
   });
 
   it("HARDENING: stale sweeper force-closes leaked spans with a bounded end time", async () => {
