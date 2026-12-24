@@ -64,13 +64,19 @@ function stateFile(sessionId) {
  * Load persisted session state.  Returns a fresh state object if none exists
  * or if the file is corrupted.
  * @param {string} sessionId
+ * @param {Object} [options]
+ * @param {boolean} [options.deferStart=false] Do not start timing before an actual turn.
  * @returns {Object}
  */
-function loadState(sessionId) {
+function loadState(sessionId, { deferStart = false } = {}) {
   const sf = stateFile(sessionId);
   if (fs.existsSync(sf)) {
     try {
-      return JSON.parse(fs.readFileSync(sf, "utf-8"));
+      const state = JSON.parse(fs.readFileSync(sf, "utf-8"));
+      if (!deferStart && state.start_time == null) {
+        state.start_time = Date.now() / 1000;
+      }
+      return state;
     } catch (err) {
       console.error(
         `[otel-claude-hook] State file for session ${sessionId} is corrupted; discarding and starting fresh. (${err.message})`
@@ -79,7 +85,7 @@ function loadState(sessionId) {
   }
   return {
     session_id: sessionId,
-    start_time: Date.now() / 1000,
+    start_time: deferStart ? null : Date.now() / 1000,
     prompt: "",
     model: "unknown",
     metrics: {

@@ -25,12 +25,16 @@ jest.mock("../src/state", () => {
     STATE_DIR: tmpDir,
     stateFile,
     stateDir,
-    loadState(sid) {
+    loadState(sid, { deferStart = false } = {}) {
       const sf = stateFile(sid);
       if (fs2.existsSync(sf)) {
-        try { return JSON.parse(fs2.readFileSync(sf, "utf-8")); } catch {}
+        try {
+          const state = JSON.parse(fs2.readFileSync(sf, "utf-8"));
+          if (!deferStart && state.start_time == null) state.start_time = Date.now() / 1000;
+          return state;
+        } catch {}
       }
-      return { session_id: sid, start_time: Date.now() / 1000, prompt: "", model: "unknown",
+      return { session_id: sid, start_time: deferStart ? null : Date.now() / 1000, prompt: "", model: "unknown",
                metrics: { input_tokens: 0, output_tokens: 0, tools_used: 0, turns: 0 },
                tools_used: [], events: [] };
     },
@@ -72,9 +76,11 @@ afterAll(() => {
 
 // ─── buildHookConfig ───────────────────────────────────────────────────────
 describe("buildHookConfig", () => {
-  test("generates config for all 8 hook events", () => {
+  test("generates config for all 9 hook events", () => {
     const config = cli._buildHookConfig("otel-claude-hook");
     const events = Object.keys(config);
+    expect(events).toContain("SessionStart");
+    expect(config.SessionStart[0].hooks[0].command).toBe("otel-claude-hook session-start");
     expect(events).toContain("UserPromptSubmit");
     expect(events).toContain("PreToolUse");
     expect(events).toContain("PostToolUse");
@@ -83,7 +89,7 @@ describe("buildHookConfig", () => {
     expect(events).toContain("SubagentStart");
     expect(events).toContain("SubagentStop");
     expect(events).toContain("Notification");
-    expect(events).toHaveLength(8);
+    expect(events).toHaveLength(9);
   });
 
   test("uses provided command name", () => {
@@ -159,6 +165,34 @@ describe("readProxyEvents", () => {
 });
 
 // ─── Command handlers ─────────────────────────────────────────────────────
+describe("cmdSessionStart", () => {
+  const SID = `test-session-start-${Date.now()}`;
+  afterEach(() => stateModule.clearState(SID));
+
+  test("records the session model without starting a turn", () => {
+    cli._cmdSessionStartWithEvent({ session_id: SID, model: "selected-model" });
+    expect(stateModule.loadState(SID, { deferStart: true })).toMatchObject({
+      model: "selected-model", model_source: "session_start", start_time: null,
+      events: [], metrics: { turns: 0 },
+    });
+    cli._cmdUserPromptSubmitWithEvent({ session_id: SID, prompt: "hello" });
+    const state = stateModule.loadState(SID);
+    expect(state.model).toBe("selected-model");
+    expect(state.start_time).toBeGreaterThan(0);
+    expect(state.metrics.turns).toBe(1);
+  });
+
+  test("ignores absent, unknown, and subagent model values", () => {
+    cli._cmdSessionStartWithEvent({ model: "selected-model" });
+    cli._cmdSessionStartWithEvent({ session_id: SID, model: "unknown" });
+    expect(fs.existsSync(stateModule.stateFile(SID))).toBe(false);
+    cli._cmdSessionStartWithEvent({ session_id: SID, model: "selected-model" });
+    cli._cmdSessionStartWithEvent({ session_id: SID });
+    cli._cmdSessionStartWithEvent({ session_id: SID, agent_id: "subagent", model: "other-model" });
+    expect(stateModule.loadState(SID, { deferStart: true }).model).toBe("selected-model");
+  });
+});
+
 describe("cmdUserPromptSubmit", () => {
   const SID = `test-ups-${Date.now()}`;
   afterEach(() => stateModule.clearState(SID));
@@ -254,6 +288,7 @@ describe("installIntoSettings", () => {
     cli._installIntoSettings(tmp);
     const settings = JSON.parse(fs.readFileSync(tmp, "utf-8"));
     expect(settings.hooks.UserPromptSubmit).toHaveLength(1);
+    expect(settings.hooks.SessionStart).toHaveLength(1);
     fs.unlinkSync(tmp);
   });
 

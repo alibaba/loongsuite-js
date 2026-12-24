@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `cli.js` and `intercept.js` now included in coverage reporting
 
 ### Fixed
+- Capture the session model from Claude Code's `SessionStart` hook (and the explicit model on newer `Stop` events) without assuming model environment variables or starting turn timing early (#52).
 - `process.ppid` ≠ claude PID bug: `resolveClaudePid()` now walks the process tree
   (`/proc` on Linux, `ps` on macOS) to correctly locate `proxy_events_<pid>.jsonl`
 - `readProxyEvents` with unknown PID no longer deletes files (safe fallback)
