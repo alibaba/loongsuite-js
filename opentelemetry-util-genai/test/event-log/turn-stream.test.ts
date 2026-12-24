@@ -19,6 +19,7 @@ import {
   GEN_AI_SPAN_KIND,
   GEN_AI_USAGE_INPUT_TOKENS,
   GEN_AI_USAGE_OUTPUT_TOKENS,
+  GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
   GEN_AI_USAGE_TOTAL_TOKENS,
   GEN_AI_INPUT_MESSAGES,
   GEN_AI_RESPONSE_ID,
@@ -119,6 +120,75 @@ function nStepTurn(n: number, tid = "dddd000000000000dddd000000000000"): EventLo
 }
 
 describe("TurnStreamSession", () => {
+  it.each([false, true])("keeps reasoning on its own LLM response in batch and stream (pass-through=%s)", async (usePassthrough) => {
+    const key = GEN_AI_USAGE_REASONING_OUTPUT_TOKENS;
+    const records = nStepTurn(3);
+    // The first count arrives in a second record for the same response.
+    const firstResponseNs = BigInt(String(records[1]!.time_unix_nano));
+    const reasonFragment: EventLogRecord = {
+      ...records[1]!,
+      "event.id": "reason-fragment",
+      time_unix_nano: String(firstResponseNs + 1_000_000n),
+      [key]: 2,
+    };
+    delete reasonFragment["gen_ai.usage.input_tokens"];
+    delete reasonFragment["gen_ai.usage.output_tokens"];
+    records[3]![key] = 0;
+    // A request/tool or an old producer's legacy field is not evidence for
+    // the canonical attribute on the third response.
+    records[4]![key] = 99;
+    records[5]!["gen_ai.usage.reasoning_tokens"] = 3;
+    const tool = {
+      trace_id: records[0]!.trace_id,
+      "gen_ai.session.id": "s",
+      "gen_ai.turn.id": "s:t1",
+      "gen_ai.step.id": "s:t1:s1",
+      "gen_ai.tool.name": "bash",
+      "gen_ai.tool.call.id": "tool-1",
+      [key]: 99,
+    };
+    records.splice(2, 0,
+      reasonFragment,
+      { ...tool, "event.id": "tool-call", "event.name": EventName.TOOL_CALL,
+        time_unix_nano: String(firstResponseNs + 2_000_000n), "gen_ai.tool.call.arguments": { cmd: "ls" } },
+      { ...tool, "event.id": "tool-result", "event.name": EventName.TOOL_RESULT,
+        time_unix_nano: String(firstResponseNs + 3_000_000n), "gen_ai.tool.call.result": "ok" },
+    );
+    const options = { passthroughKeys: usePassthrough ? [key] : undefined };
+    for (const streaming of [false, true]) {
+      const { exporter, provider, handler } = makeHarness();
+      if (streaming) {
+        const session = createTurnStreamSession({ handler, ...options });
+        session.push(records.slice(0, 2));
+        session.push(records.slice(2));
+        session.end();
+      } else {
+        convertEventLogToTrace(records, { handler, ...options });
+      }
+      await provider.forceFlush();
+      const spans = exporter.getFinishedSpans();
+      const llms = byKind(spans, GenAiSpanKindValues.LLM);
+      expect(llms).toHaveLength(3);
+      const byResponse = (id: string) => llms.find(s => s.attributes[GEN_AI_RESPONSE_ID] === id)!;
+      expect(byResponse("r1").attributes[key]).toBe(2);
+      expect(byResponse("r2").attributes[key]).toBe(0);
+      expect(Object.hasOwn(byResponse("r3").attributes, key)).toBe(false);
+      for (const llm of llms) {
+        expect(llm.attributes[GEN_AI_USAGE_INPUT_TOKENS]).toBe(10);
+        expect(llm.attributes[GEN_AI_USAGE_OUTPUT_TOKENS]).toBe(5);
+        expect(llm.attributes[GEN_AI_USAGE_TOTAL_TOKENS]).toBe(15);
+      }
+      const agent = spanOf(spans, GenAiSpanKindValues.AGENT);
+      expect(agent.attributes[GEN_AI_USAGE_OUTPUT_TOKENS]).toBe(15);
+      expect(agent.attributes[GEN_AI_USAGE_TOTAL_TOKENS]).toBe(45);
+      expect(byKind(spans, GenAiSpanKindValues.TOOL)).toHaveLength(1);
+      for (const span of spans.filter(s => !llms.includes(s))) {
+        expect(Object.hasOwn(span.attributes, key)).toBe(false);
+      }
+      await provider.shutdown();
+    }
+  });
+
   it("finalizes older steps incrementally once the grace window (K=2) is exceeded", async () => {
     const { exporter, provider, handler } = makeHarness();
     const recs = nStepTurn(4); // s1..s4

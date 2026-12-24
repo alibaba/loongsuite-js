@@ -167,6 +167,8 @@ export interface LLMInvocation extends GenAIInvocation {
   topK?: number | null;
   usageCacheCreationInputTokens?: number | null;
   usageCacheReadInputTokens?: number | null;
+  // Provider-reported reasoning tokens, a subset of outputTokens.
+  usageReasoningOutputTokens?: number | null;
   monotonicStartS?: number | null;
   monotonicEndS?: number | null;
   monotonicFirstTokenS?: number | null;

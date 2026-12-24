@@ -101,7 +101,10 @@ export interface ConvertOptions {
    * does not already carry that attribute, so converter-managed attributes
    * (token usage, model, common attributes, ...) are never overwritten.
    *
-   * Omit or leave empty to disable (behavior unchanged).
+   * gen_ai.usage.reasoning.output_tokens is instead managed exclusively from
+   * the paired LLM response; the allowlist cannot broadcast it to other spans.
+   *
+   * Omit or leave empty to disable custom pass-through.
    */
   passthroughKeys?: string[];
   /**

@@ -168,6 +168,7 @@ ENTRY 创建之前，必须已经获得该 turn 的 `trace_id` 以及可选的 `
 | `gen_ai.response.finish_reasons` | response | `gen_ai.response.finish_reasons` | [SHOULD] |
 | `gen_ai.usage.input_tokens` | response | `gen_ai.usage.input_tokens` | [SHOULD] |
 | `gen_ai.usage.output_tokens` | response | `gen_ai.usage.output_tokens` | [SHOULD] |
+| `gen_ai.usage.reasoning.output_tokens` | response | `gen_ai.usage.reasoning.output_tokens`（仅对应 LLM；显式 0 保留，缺失则省略；不叠加到 output/total） | 可选 |
 | `gen_ai.usage.total_tokens` | response | `gen_ai.usage.total_tokens`（优先上游，缺失则算 input+output）| [SHOULD] |
 | `gen_ai.usage.cache_read.input_tokens` | response | 同名 | [SHOULD] |
 | `gen_ai.usage.cache_creation.input_tokens` | response | 同名 | [SHOULD] |
@@ -247,7 +248,8 @@ convertEventLogToTrace(records, {
 - **粒度**：turn 级字段（该 turn 任一事件携带）广播到该 turn 的**所有** span；LLM/TOOL 额外从各自的源 record（request/response、call/result）读取，同名时 per-record 覆盖 turn 级。
 - **fill-only**：仅当 span 尚未携带该属性时才写入，**永不覆盖**转换器已产出的属性（token、model、公共属性、TTFT 等）。要覆盖这些需直接构建 invocation 并用 `invocation.attributes`。
 - 建议只透传小的标量字段（env / id / temperature / 自定义 tag），避免透传 `gen_ai.input.messages` 等大字段。
-- 不传 `passthroughKeys` 时行为完全不变。
+- `gen_ai.usage.reasoning.output_tokens` 是仅限对应 `llm.response` 的固定映射字段，即使列入 `passthroughKeys` 也不会向其它 span 透传。
+- 不传 `passthroughKeys` 时不启用自定义字段透传。
 
 ---
 

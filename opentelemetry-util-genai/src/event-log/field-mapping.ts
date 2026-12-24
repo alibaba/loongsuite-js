@@ -37,6 +37,7 @@ import {
   type SkillDetectionConfig,
 } from "./types.js";
 import { resolveSkill } from "./skill.js";
+import { GEN_AI_USAGE_REASONING_OUTPUT_TOKENS } from "../semconv/gen-ai-extended-attributes.js";
 
 /* -------------------------- primitive accessors -------------------------- */
 
@@ -118,6 +119,9 @@ export function collectPassthrough(
   for (const r of records) {
     if (!r) continue;
     for (const k of keys) {
+      // Reasoning usage is managed from the paired response only. Never
+      // broadcast it to other spans, even if requested as pass-through.
+      if (k === GEN_AI_USAGE_REASONING_OUTPUT_TOKENS) continue;
       if (out[k] == null && r[k] != null) {
         out[k] = r[k];
       }
@@ -558,6 +562,13 @@ export function buildReactStepInvocation(
   });
 }
 
+/** Read the explicitly reported reasoning token count; zero is meaningful. */
+export function readReasoningOutputTokens(record: EventLogRecord | undefined): number | undefined {
+  const value = record?.[GEN_AI_USAGE_REASONING_OUTPUT_TOKENS];
+  return typeof value === "number" && Number.isInteger(value) && value >= 0
+    ? value : undefined;
+}
+
 /**
  * Build an LLMInvocation from a paired llm.request + llm.response.
  *
@@ -602,6 +613,7 @@ export function buildLlmInvocation(
   const totalTokens = resp ? asNumber(resp["gen_ai.usage.total_tokens"]) ?? null : null;
   const cacheCreate = resp ? asNumber(resp["gen_ai.usage.cache_creation.input_tokens"]) ?? null : null;
   const cacheRead = resp ? asNumber(resp["gen_ai.usage.cache_read.input_tokens"]) ?? null : null;
+  const reasoningOutputTokens = readReasoningOutputTokens(resp);
 
   // TTFT: read gen_ai.response.time_to_first_token (nanoseconds) from the
   // response record. We inject it via invocation.attributes so it gets
@@ -626,6 +638,7 @@ export function buildLlmInvocation(
     totalTokens,
     usageCacheCreationInputTokens: cacheCreate,
     usageCacheReadInputTokens: cacheRead,
+    ...(reasoningOutputTokens !== undefined ? { usageReasoningOutputTokens: reasoningOutputTokens } : {}),
     inputMessages,
     outputMessages,
     systemInstruction: turnSystemInstruction ?? [],
