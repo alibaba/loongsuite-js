@@ -60,6 +60,8 @@ export const GEN_AI_RESPONSE_FINISH_REASONS = "gen_ai.response.finish_reasons";
 export const GEN_AI_PROVIDER_NAME = "gen_ai.provider.name";
 export const GEN_AI_USAGE_INPUT_TOKENS = "gen_ai.usage.input_tokens";
 export const GEN_AI_USAGE_OUTPUT_TOKENS = "gen_ai.usage.output_tokens";
+export const GEN_AI_USAGE_REASONING_OUTPUT_TOKENS =
+  "gen_ai.usage.reasoning.output_tokens";
 export const GEN_AI_REQUEST_TEMPERATURE = "gen_ai.request.temperature";
 export const GEN_AI_REQUEST_TOP_P = "gen_ai.request.top_p";
 export const GEN_AI_REQUEST_TOP_K = "gen_ai.request.top_k";
