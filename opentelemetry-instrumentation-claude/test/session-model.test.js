@@ -123,6 +123,9 @@ describe("session model from Claude hooks", () => {
     expect(readState().model).toBe("fixture-switched-model");
     expect(output).toContain("'gen_ai.request.model': 'fixture-switched-model'");
     expect(output).toContain("'gen_ai.response.model': 'unknown'");
+    const stopped = readState();
+    dispatch("SessionStart", { source: "resume", model: "fixture-switched-model" });
+    expect(readState()).toEqual(stopped);
     run("stop", { session_id: SID, hook_event_name: "Stop", model: "fixture-other-model", agent_id: "subagent" });
     run("stop", { session_id: SID, hook_event_name: "Stop", model: "unknown" });
     expect(readState().model).toBe("fixture-switched-model");
@@ -169,6 +172,31 @@ describe("session model from Claude hooks", () => {
       context.disable();
       propagation.disable();
     }
+  });
+
+  test("same-model SessionStart after compaction preserves explicit prompt attribution", () => {
+    dispatch("UserPromptSubmit", { prompt: "hello", model: "fixture-explicit-model" });
+    const before = readState();
+    dispatch("SessionStart", { source: "compact", model: "fixture-explicit-model" });
+    const compacted = readState();
+    dispatch("UserPromptSubmit", { prompt: "next" });
+    const output = run("stop", { session_id: SID, hook_event_name: "Stop" });
+    expect(output).toContain("'gen_ai.span.kind': 'TASK'");
+    expect(output).toContain("'gen_ai.request.model': 'fixture-explicit-model'");
+    expect(output).toContain("'gen_ai.response.model': 'fixture-explicit-model'");
+    expect(compacted).toEqual(before);
+    expect(readState().model_source).toBeUndefined();
+    expect(readState().metrics.turns).toBe(2);
+  });
+
+  test("a different SessionStart model on resume refreshes only request attribution", () => {
+    dispatch("UserPromptSubmit", { prompt: "hello", model: "fixture-explicit-model" });
+    dispatch("SessionStart", { source: "resume", model: "fixture-resumed-model" });
+    dispatch("UserPromptSubmit", { prompt: "next" });
+    const output = run("stop", { session_id: SID, hook_event_name: "Stop" });
+    expect(output).toContain("'gen_ai.request.model': 'fixture-resumed-model'");
+    expect(output).toContain("'gen_ai.response.model': 'unknown'");
+    expect(readState().model_source).toBe("session_start");
   });
 
   test("an explicit model on UserPromptSubmit keeps existing span behavior", () => {

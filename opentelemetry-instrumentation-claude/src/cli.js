@@ -959,8 +959,11 @@ function cmdSessionStartWithEvent(event) {
   if (typeof event.session_id !== "string" || !event.session_id.trim() || !model || event.agent_id) return;
 
   const state = loadState(event.session_id, { deferStart: true });
-  state.model = model;
-  state.model_source = "session_start";
+  // A repeated model does not change how the existing value was observed.
+  if (model !== state.model) {
+    state.model = model;
+    state.model_source = "session_start";
+  }
   saveState(event.session_id, state);
 }
 
