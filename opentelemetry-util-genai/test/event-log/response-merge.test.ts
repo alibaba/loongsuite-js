@@ -9,6 +9,7 @@ import {
   GEN_AI_SPAN_KIND,
   GEN_AI_USAGE_INPUT_TOKENS,
   GEN_AI_USAGE_OUTPUT_TOKENS,
+  GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
   GenAiSpanKindValues,
 } from "../../src/semconv/gen-ai-extended-attributes.js";
 
@@ -69,6 +70,30 @@ describe("mergeResponsesByResponseId", () => {
     expect(m["gen_ai.usage.output_tokens"]).toBe(50);
     // Model: last non-"unknown" wins
     expect(m["gen_ai.response.model"]).toBe("qwen-max");
+  });
+
+  it.each([
+    [undefined, 9, 9],
+    [0, 9, 9],
+    [undefined, 0, 0],
+    [0, undefined, 0],
+    [3, 3, 3],
+    [-1, undefined, undefined],
+    [undefined, undefined, undefined],
+  ])("keeps same-response reasoning counts (%s, %s → %s)", (first, second, expected) => {
+    const responses: EventLogRecord[] = [first, second].map((count, i) => ({
+      "event.name": EventName.LLM_RESPONSE,
+      "gen_ai.response.id": "msg-1",
+      time_unix_nano: String((i + 1) * 1000000000000000),
+      ...(count !== undefined ? { [GEN_AI_USAGE_REASONING_OUTPUT_TOKENS]: count } : {}),
+    }));
+    const merged = mergeResponsesByResponseId(responses);
+    expect(merged).toHaveLength(1);
+    if (expected === undefined) {
+      expect(Object.hasOwn(merged[0]!, GEN_AI_USAGE_REASONING_OUTPUT_TOKENS)).toBe(false);
+    } else {
+      expect(merged[0]![GEN_AI_USAGE_REASONING_OUTPUT_TOKENS]).toBe(expected);
+    }
   });
 
   it("does NOT merge responses with different response.id", () => {

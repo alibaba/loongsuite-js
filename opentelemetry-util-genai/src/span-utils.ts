@@ -48,6 +48,7 @@ import {
   GEN_AI_USAGE_TOTAL_TOKENS,
   GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS,
   GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
+  GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
   GEN_AI_RESPONSE_TIME_TO_FIRST_TOKEN,
   GEN_AI_INPUT_MESSAGES,
   GEN_AI_OUTPUT_MESSAGES,
@@ -176,6 +177,11 @@ export function getLlmResponseAttributes(
   if (invocation.usageCacheReadInputTokens != null) {
     attrs[GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS] =
       invocation.usageCacheReadInputTokens;
+  }
+
+  if (invocation.usageReasoningOutputTokens != null) {
+    attrs[GEN_AI_USAGE_REASONING_OUTPUT_TOKENS] =
+      invocation.usageReasoningOutputTokens;
   }
 
   // Prefer the upstream-reported total; only compute (input + output) when the

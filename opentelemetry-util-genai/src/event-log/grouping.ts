@@ -21,7 +21,8 @@ import {
   type TurnGroup,
 } from "./types.js";
 import { isValidTraceId, isValidSpanId } from "./parent-context.js";
-import { readNanoMs } from "./field-mapping.js";
+import { readNanoMs, readReasoningOutputTokens } from "./field-mapping.js";
+import { GEN_AI_USAGE_REASONING_OUTPUT_TOKENS } from "../semconv/gen-ai-extended-attributes.js";
 
 /**
  * Candidate predicate for "user-input hook" llm.request events.
@@ -230,6 +231,7 @@ export function groupByStep(records: EventLogRecord[]): StepGroup[] {
  * Merge strategy (within each response.id group, sorted by time):
  *  - output.messages parts: concatenated in time order
  *  - token fields: take the first non-zero / non-null value
+ *  - reasoning tokens: first positive count, otherwise preserve an explicit zero
  *  - model / finish_reason / response.id: take the last non-empty value
  *  - time_unix_nano: earliest of the group (span start)
  *  - A synthetic `_merged_end_time_unix_nano` stores the latest (span end)
@@ -323,6 +325,17 @@ export function mergeResponsesByResponseId(
         if (typeof v === "number" && v > 0) { picked = v; break; }
       }
       if (picked != null) merged[tk] = picked;
+    }
+    // Reasoning is reported per response, not per fragment. Prefer a positive
+    // report as for the other counters, but preserve zero when it is the only
+    // reported count. Do not synthesize zero when no fragment reports usage.
+    const reasoningCounts = group.map(readReasoningOutputTokens);
+    const reasoning = reasoningCounts.find((value) => value !== undefined && value > 0)
+      ?? reasoningCounts.find((value) => value === 0);
+    if (reasoning !== undefined) {
+      merged[GEN_AI_USAGE_REASONING_OUTPUT_TOKENS] = reasoning;
+    } else {
+      delete merged[GEN_AI_USAGE_REASONING_OUTPUT_TOKENS];
     }
     // Model / finish_reasons / response.id: last non-empty
     for (const fk of [
