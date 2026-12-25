@@ -75,10 +75,11 @@ jobs:
       - name: Install dependencies
         working-directory: opentelemetry-util-genai
         run: |
+          # Resolve the matrix SDKs before installing so npm ci and npm audit use the same lockfile.
+          npm pkg set 'devDependencies.@opentelemetry/sdk-trace-base=${{ matrix.otel-version }}' \
+            'devDependencies.@opentelemetry/sdk-metrics=${{ matrix.otel-version }}'
+          npm install --package-lock-only --ignore-scripts --no-audit
           npm ci
-          npm pkg set 'devDependencies.@opentelemetry/sdk-trace-base=${{ matrix.otel-version }}'
-          npm pkg set 'devDependencies.@opentelemetry/sdk-metrics=${{ matrix.otel-version }}'
-          npm install --ignore-scripts --package-lock=false
           npm ls @opentelemetry/sdk-trace-base @opentelemetry/sdk-metrics
       - name: Security audit
         working-directory: opentelemetry-util-genai
