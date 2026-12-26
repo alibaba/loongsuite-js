@@ -18,6 +18,19 @@ describe("state", () => {
     expect(state.metrics).toMatchObject({ input_tokens: 0, output_tokens: 0 });
   });
 
+  test("deferred SessionStart timing begins only on a normal state load", () => {
+    const sessionId = "test-deferred-start-" + Date.now();
+    const state = stateModule.loadState(sessionId, { deferStart: true });
+    expect(state.start_time).toBeNull();
+    stateModule.saveState(sessionId, state);
+    expect(stateModule.loadState(sessionId, { deferStart: true }).start_time).toBeNull();
+    const normal = stateModule.loadState(sessionId);
+    expect(normal.start_time).toBeGreaterThan(0);
+    stateModule.saveState(sessionId, normal);
+    expect(stateModule.loadState(sessionId, { deferStart: true }).start_time).toBe(normal.start_time);
+    stateModule.clearState(sessionId);
+  });
+
   test("saveState and loadState roundtrip", () => {
     const sessionId = "test-roundtrip-" + Date.now();
     const state = stateModule.loadState(sessionId);

@@ -6,7 +6,7 @@
 
 ## ✨ 特性
 
-- **Hook 驱动**：利用 Claude Code 的 `settings.json` hook 机制（`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`Stop` 等），无需修改任何业务代码
+- **Hook 驱动**：利用 Claude Code 的 `settings.json` hook 机制（`SessionStart`、`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`Stop` 等），无需修改任何业务代码
 - **LLM 调用级追踪**：`intercept.js` 在进程内拦截 HTTP 请求，记录 Anthropic / OpenAI API 的 token 用量、输入输出消息，写入 JSONL 日志
 - **嵌套 Subagent 支持**：完整的父→子 Span 层级，适用于多 Agent 协作场景
 - **原子状态写入**：基于 `rename` 的原子文件写入，防止并发 hook 进程读取到半写文件
@@ -201,6 +201,7 @@ otel-claude-hook show-config         # 输出 hook 配置 JSON 片段（可手�
 otel-claude-hook check-env           # 检查 telemetry 环境配置
 
 # 以下命令由 Claude Code 自动调用，通常无需手动执行：
+otel-claude-hook session-start       # SessionStart hook（记录会话选择的模型）
 otel-claude-hook user-prompt-submit  # UserPromptSubmit hook
 otel-claude-hook pre-tool-use        # PreToolUse hook
 otel-claude-hook post-tool-use       # PostToolUse hook
@@ -210,6 +211,11 @@ otel-claude-hook subagent-start      # SubagentStart hook
 otel-claude-hook subagent-stop       # SubagentStop hook（携带子 session 状态）
 otel-claude-hook notification        # Notification hook
 ```
+
+会话模型取自 `SessionStart`、明确含有 `model` 的 `UserPromptSubmit` 或新版 Claude Code 的主 agent `Stop`（v2.1.345 起）；未提供模型时保留已知值。
+升级已有安装后请重新运行 `otel-claude-hook install` 并重新启动或恢复会话。
+会话级 `gen_ai.request.model` 是最后一次观察到的会话模型；不保证反映随后未报告的模型切换，
+也不会据此推断 `gen_ai.response.model`。每次 LLM 调用仍使用其自身记录的模型信息。
 
 ---
 

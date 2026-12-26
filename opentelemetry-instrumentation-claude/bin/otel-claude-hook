@@ -8,7 +8,8 @@
  * otel-claude-hook — CLI entry point.
  *
  * Usage:
- *   otel-claude-hook user-prompt-submit  (stdin: JSON from Claude hook)
+ *   otel-claude-hook session-start       (stdin: JSON from Claude hook)
+ *   otel-claude-hook user-prompt-submit
  *   otel-claude-hook pre-tool-use
  *   otel-claude-hook post-tool-use
  *   otel-claude-hook stop
@@ -23,6 +24,7 @@
 
 const { Command } = require("commander");
 const {
+  cmdSessionStart,
   cmdUserPromptSubmit,
   cmdPreToolUse,
   cmdPostToolUse,
@@ -43,6 +45,11 @@ program
   .name("otel-claude-hook")
   .description("Claude Code settings.json hook commands for OpenTelemetry tracing")
   .version(require("../package.json").version);
+
+program
+  .command("session-start")
+  .description("Handle SessionStart hook — record the active session model")
+  .action(() => { cmdSessionStart(); });
 
 program
   .command("user-prompt-submit")

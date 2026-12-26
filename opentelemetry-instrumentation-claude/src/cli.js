@@ -105,6 +105,7 @@ function getHookCmd() {
 
 function buildHookConfig(cmd) {
   const subcommands = [
+    ["SessionStart", "session-start"],
     ["UserPromptSubmit", "user-prompt-submit"],
     ["PreToolUse", "pre-tool-use"],
     ["PostToolUse", "post-tool-use"],
@@ -801,6 +802,7 @@ async function exportSessionTrace(state, stopReason = "end_turn") {
   let events = Array.isArray(state.events) ? state.events : [];
   const startTime = typeof state.start_time === "number" ? state.start_time : Date.now() / 1000;
   const stopTime = typeof state.stop_time === "number" ? state.stop_time : Date.now() / 1000;
+  const observedSessionModel = state.model_source === "session_start" || state.model_source === "stop";
 
   const promptPreview = prompt.length > 60 ? prompt.slice(0, 60) + "..." : prompt;
   const spanTitle = prompt ? `🤖 ${promptPreview}` : "Claude Session";
@@ -830,7 +832,9 @@ async function exportSessionTrace(state, stopReason = "end_turn") {
       "gen_ai.conversation.id": sessionId,
       "gen_ai.system": "anthropic",
       "gen_ai.request.model": state.model || "unknown",
-      "gen_ai.response.model": state.model || "unknown",
+      // The observed active session model is not the provider's actual
+      // response model. Keep the existing explicit prompt-model behavior.
+      "gen_ai.response.model": observedSessionModel ? "unknown" : state.model || "unknown",
       "gen_ai.usage.input_tokens": metrics.input_tokens || 0,
       "gen_ai.usage.output_tokens": metrics.output_tokens || 0,
       tools_used: metrics.tools_used || 0,
@@ -937,8 +941,37 @@ function installIntoSettings(settingsPath) {
 // Command handlers (called from bin/otel-claude-hook)
 // ---------------------------------------------------------------------------
 
+function observedModel(model) {
+  if (typeof model !== "string") return null;
+  const value = model.trim();
+  return value && value.toLowerCase() !== "unknown" ? value : null;
+}
+
+function cmdSessionStart() {
+  cmdSessionStartWithEvent(readStdinJson());
+}
+
+function cmdSessionStartWithEvent(event) {
+  if (!event || typeof event !== "object") return;
+  const model = observedModel(event.model);
+  // SessionStart's model is optional. Never invent a session or overwrite
+  // its model with an absent value or a subagent's model.
+  if (typeof event.session_id !== "string" || !event.session_id.trim() || !model || event.agent_id) return;
+
+  const state = loadState(event.session_id, { deferStart: true });
+  // A repeated model does not change how the existing value was observed.
+  if (model !== state.model) {
+    state.model = model;
+    state.model_source = "session_start";
+  }
+  saveState(event.session_id, state);
+}
+
 function cmdUserPromptSubmit() {
-  const event = readStdinJson();
+  cmdUserPromptSubmitWithEvent(readStdinJson());
+}
+
+function cmdUserPromptSubmitWithEvent(event) {
   const sessionId = event.session_id || require("crypto").randomUUID();
   const prompt = event.prompt || "";
 
@@ -946,7 +979,11 @@ function cmdUserPromptSubmit() {
   if (!state.start_time) state.start_time = Date.now() / 1000;
   if (!state.prompt) state.prompt = prompt;
   state.metrics.turns = (state.metrics.turns || 0) + 1;
-  if (event.model) state.model = event.model;
+  const model = observedModel(event.model);
+  if (model) {
+    state.model = model;
+    delete state.model_source;
+  }
 
   state.events.push({
     type: "user_prompt_submit",
@@ -1082,6 +1119,14 @@ async function cmdStop() {
   const stopReason = event.stop_reason || "end_turn";
 
   const state = loadState(sessionId);
+  // Newer Claude Code versions also report the model in use on main Stop.
+  // Older versions omit it. A different, explicit main model is newer than
+  // the session's previous observation (e.g. after a model switch).
+  const model = observedModel(event.model);
+  if (!event.agent_id && model && model !== state.model) {
+    state.model = model;
+    state.model_source = "stop";
+  }
   state.stop_time = Date.now() / 1000;
   saveState(sessionId, state);
 
@@ -1335,6 +1380,7 @@ function cmdUninstall(opts = {}) {
 }
 
 module.exports = {
+  cmdSessionStart,
   cmdUserPromptSubmit,
   cmdPreToolUse,
   cmdPostToolUse,
@@ -1354,18 +1400,8 @@ module.exports = {
   _readProxyEvents: readProxyEvents,
   _installIntoSettings: installIntoSettings,
   // Event-driven variants (bypass stdin, accept event object directly)
-  _cmdUserPromptSubmitWithEvent: function(event) {
-    const { loadState, saveState } = require("./state");
-    const sessionId = event.session_id || require("crypto").randomUUID();
-    const prompt = event.prompt || "";
-    const state = loadState(sessionId);
-    if (!state.start_time) state.start_time = Date.now() / 1000;
-    if (!state.prompt) state.prompt = prompt;
-    state.metrics.turns = (state.metrics.turns || 0) + 1;
-    if (event.model) state.model = event.model;
-    state.events.push({ type: "user_prompt_submit", timestamp: Date.now() / 1000, prompt });
-    saveState(sessionId, state);
-  },
+  _cmdSessionStartWithEvent: cmdSessionStartWithEvent,
+  _cmdUserPromptSubmitWithEvent: cmdUserPromptSubmitWithEvent,
   _cmdPreToolUseWithEvent: function(event) {
     const { loadState, saveState } = require("./state");
     const sessionId = event.session_id || require("crypto").randomUUID();
