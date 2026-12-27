@@ -1,0 +1,232 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  BasicTracerProvider,
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+} from "@opentelemetry/sdk-trace-base";
+import {
+  createExecuteToolInvocation,
+  createLLMInvocation,
+  ExtendedTelemetryHandler,
+  getContentAttributes,
+  OTEL_INSTRUMENTATION_GENAI_MESSAGE_CONTENT_MAX_LENGTH as LENGTH,
+  OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT as CAPTURE,
+} from "../src/index.js";
+
+const input = "gen_ai.input.messages";
+const output = "gen_ai.output.messages";
+const system = "gen_ai.system_instructions";
+const args = "gen_ai.tool.call.arguments";
+const result = "gen_ai.tool.call.result";
+const text = (content: string) => ({ type: "text" as const, content });
+const user = (value: string) => ({ role: "user", parts: [text(value)] });
+
+const exporter = new InMemorySpanExporter();
+const emit = vi.fn();
+const handler = new ExtendedTelemetryHandler({
+  tracerProvider: new BasicTracerProvider({
+    spanProcessors: [new SimpleSpanProcessor(exporter)],
+  }),
+  loggerProvider: { getLogger: () => ({ emit }) },
+});
+
+beforeEach(() => {
+  exporter.reset();
+  emit.mockClear();
+  vi.stubEnv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_latest_experimental");
+  vi.stubEnv(CAPTURE, "SPAN_ONLY");
+  vi.stubEnv(LENGTH, "128");
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+function tool(value: unknown) {
+  const invocation = createExecuteToolInvocation("lookup", {
+    toolCallArguments: { id: 42 },
+    toolCallResult: value,
+  });
+  expect(handler.executeTool(invocation, () => {}).toolCallResult).toBe(value);
+  return exporter.getFinishedSpans()[0].attributes;
+}
+
+it.each([undefined, "", "  ", "unlimited", "0", "-1", "1.5", "1e3"])(
+  "preserves existing attributes with length %s",
+  (limit) => {
+    vi.stubEnv(LENGTH, limit);
+    const raw = '  {"x": "' + "x".repeat(60000) + '"} ';
+    const attrs = tool(raw);
+    expect(attrs[result]).toBe(raw);
+    const messages = [user(raw)];
+    handler.llm(createLLMInvocation({ inputMessages: messages }), () => {});
+    expect(exporter.getFinishedSpans()[1].attributes[input]).toBe(JSON.stringify(messages));
+    expect(attrs["loongsuite.tool.call.result.limit_action"]).toBeUndefined();
+  },
+);
+
+it.each(["NO_CONTENT", "EVENT_ONLY"])("respects %s", (mode) => {
+  vi.stubEnv(CAPTURE, mode);
+  expect(tool("secret")[result]).toBeUndefined();
+  handler.llm(createLLMInvocation({ inputMessages: [user("secret")] }), () => {});
+  expect(exporter.getFinishedSpans()[1].attributes[input]).toBeUndefined();
+});
+
+it("keeps the latest input and visible answer without changing events or the response", () => {
+  vi.stubEnv(CAPTURE, "SPAN_AND_EVENT");
+  const long = "r".repeat(1000);
+  const history = [user(long), user("first"), user("last")];
+  const parts = [{ type: "reasoning", content: long }, text("answer"), text("!")];
+  const response = { role: "assistant", parts, finishReason: "stop" };
+  const inv = createLLMInvocation({
+    inputMessages: history,
+    outputMessages: [response],
+    systemInstruction: [text(long)],
+  });
+  expect(handler.llm(inv, () => {}).outputMessages?.[0]).toBe(response);
+  const attrs = exporter.getFinishedSpans()[0].attributes;
+  expect(JSON.parse(String(attrs[input]))).toEqual(history.slice(1));
+  expect(JSON.parse(String(attrs[output]))).toEqual([
+    { role: "assistant", parts: [text("answer"), text("!")], finish_reason: "stop" },
+  ]);
+  expect(String(attrs[system])).toHaveLength(128);
+  const event = emit.mock.calls[0][0].attributes;
+  expect(event[input]).toEqual([user(long), user("first"), user("last")]);
+  expect(event[output][0].parts[0].content).toBe(long);
+  for (const key of [input, output, system]) {
+    const prefix = key.replace("gen_ai.", "loongsuite.");
+    expect(attrs[prefix + ".limit_action"]).toBe("truncated");
+    expect(attrs[prefix + ".original_length"]).toBe(JSON.stringify(event[key]).length);
+  }
+});
+
+it("keeps a contiguous prefix in nested provider choices", () => {
+  const full = "a".repeat(49000) + "b".repeat(2000) + "c".repeat(500);
+  const choices = (content: string) => [{ index: 0, message: { role: "assistant", content } }];
+  expect(getContentAttributes(output, choices(full), 60000)).toEqual({
+    [output]: JSON.stringify(choices(full)),
+  });
+  for (const [content, limit] of [
+    [full, 50000],
+    ["a".repeat(1000), 128],
+  ] as const) {
+    const source = choices(content);
+    const attrs = getContentAttributes(output, source, limit);
+    const room = limit - JSON.stringify(choices("")).length;
+    expect(attrs[output]).toBe(JSON.stringify(choices(content.slice(0, room))));
+    expect(attrs["loongsuite.output.messages.limit_action"]).toBe("truncated");
+    expect(attrs["loongsuite.output.messages.original_length"]).toBe(JSON.stringify(source).length);
+    expect(source).toEqual(choices(content));
+  }
+});
+
+it("compacts only JSON whitespace and budgets each tool field independently", () => {
+  vi.stubEnv(LENGTH, "12");
+  const attrs = tool(' { "x" : "a b" } ');
+  expect(attrs[args]).toBe('{"id":42}');
+  expect(attrs[result]).toBe('{"x":"a b"}');
+  expect(attrs["loongsuite.tool.call.result.limit_action"]).toBeUndefined();
+});
+
+it.each(["1.23e+20", 1.23e20, "false", '"long"', [1, 2], "[" + "12345, ".repeat(1000000) + "0]"])(
+  "omits oversized structured tool result %#",
+  (value) => {
+    vi.stubEnv(LENGTH, "4");
+    const attrs = tool(value);
+    expect(attrs[result]).toBeUndefined();
+    expect(attrs["loongsuite.tool.call.result.limit_action"]).toBe("omitted");
+    expect(attrs["loongsuite.tool.call.result.original_length"]).toBe(
+      (typeof value === "string" ? value : JSON.stringify(value)).length,
+    );
+  },
+);
+
+it("retains bracketed plain text and malformed JSON as text", () => {
+  for (const value of ["[2026-12-25 12:34:56] completed [ok]", "[123,]", '{"x":1}tail']) {
+    expect(getContentAttributes(result, value, 4)).toEqual({
+      [result]: value.slice(0, 4),
+      "loongsuite.tool.call.result.limit_action": "truncated",
+      "loongsuite.tool.call.result.original_length": value.length,
+    });
+  }
+});
+
+it.each(["128", "unlimited"])("isolates serialization errors with %s", (limit) => {
+  vi.stubEnv(LENGTH, limit);
+  const value = {
+    toJSON() {
+      throw new Error("serialization");
+    },
+  };
+  expect(tool(value)[result]).toBeUndefined();
+  expect(() =>
+    handler.executeTool(createExecuteToolInvocation("lookup", { toolCallArguments: value }), () => {
+      throw new Error("application");
+    }),
+  ).toThrow("application");
+});
+
+it("honors attribute precedence without restoring an omitted result", () => {
+  vi.stubEnv(LENGTH, "5");
+  const inv = createExecuteToolInvocation("lookup", {
+    toolCallArguments: "long arguments",
+    toolCallResult: { data: "large" },
+    attributes: { [args]: "ok" },
+    passthroughAttributes: { [result]: "other" },
+  });
+  handler.executeTool(inv, () => {});
+  const attrs = exporter.getFinishedSpans()[0].attributes;
+  expect(attrs[args]).toBe("ok");
+  expect(attrs["loongsuite.tool.call.arguments.limit_action"]).toBeUndefined();
+  expect(attrs[result]).toBeUndefined();
+  expect(attrs["loongsuite.tool.call.result.limit_action"]).toBe("omitted");
+
+  handler.llm(
+    createLLMInvocation({ attributes: { [input]: JSON.stringify([user("override")]) } }),
+    () => {},
+  );
+  expect(exporter.getFinishedSpans()[1].attributes["loongsuite.input.messages.limit_action"]).toBe(
+    "omitted",
+  );
+});
+
+it("preserves markers provided by an integration after applying its own limit", () => {
+  const attributes = getContentAttributes(result, "abcdef", 3);
+  handler.executeTool(createExecuteToolInvocation("lookup", { attributes }), () => {});
+  expect(exporter.getFinishedSpans()[0].attributes).toMatchObject(attributes);
+  expect(attributes[result]).toBe("abc");
+});
+
+it("fits complete emoji after an escape", () => {
+  const exact = JSON.stringify([user('"😀')]);
+  const attrs = getContentAttributes(input, [user('"😀\t' + "x".repeat(80))], exact.length + 1);
+  expect(attrs[input]).toBe(exact);
+  expect(getContentAttributes(result, "ok😀!!", 3)[result]).toBe("ok");
+});
+
+it("preserves numeric spellings and duplicate keys", () => {
+  const json = '{"n":1.000e+20,"n":"a  b"}';
+  expect(getContentAttributes(args, " " + json + " ", json.length)).toEqual({ [args]: json });
+});
+
+it("preserves leading choices and never splits a structured part", () => {
+  const first = { role: "assistant", parts: [text("answer")] };
+  const toolCall = {
+    role: "assistant",
+    parts: [{ type: "tool_call", arguments: { query: "x".repeat(300) } }],
+  };
+  expect(getContentAttributes(output, [first, toolCall])[output]).toBe(JSON.stringify([first]));
+  expect(getContentAttributes(output, [toolCall])).toEqual({
+    "loongsuite.output.messages.limit_action": "omitted",
+    "loongsuite.output.messages.original_length": JSON.stringify([toolCall]).length,
+  });
+});
+
+it("counts skipped history including escapes and additional part fields", () => {
+  const history = [user('old"\n😀'), user("older"), user("x".repeat(200)), user("new")];
+  Object.assign(history[1].parts[0], { extra: "field" });
+  for (const limit of [1, 128]) {
+    const attrs = getContentAttributes(input, history, limit);
+    expect(attrs[input]).toBe(limit === 1 ? undefined : JSON.stringify(history.slice(-1)));
+    expect(attrs["loongsuite.input.messages.original_length"]).toBe(JSON.stringify(history).length);
+  }
+});

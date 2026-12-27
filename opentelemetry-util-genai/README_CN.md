@@ -129,6 +129,22 @@ handler.memory(createMemoryInvocation("search", { userId: "user-1" }), (inv) => 
 | `OTEL_SEMCONV_STABILITY_OPT_IN` | 设为 `gen_ai_latest_experimental` 以启用实验性功能 | - |
 | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | 内容采集模式：`NO_CONTENT`、`SPAN_ONLY`、`EVENT_ONLY`、`SPAN_AND_EVENT` | `NO_CONTENT` |
 | `OTEL_INSTRUMENTATION_GENAI_EMIT_EVENT` | 是否发射 `gen_ai.client.inference.operation.details` 事件：`true`/`false` | 取决于内容采集模式 |
+| `OTEL_INSTRUMENTATION_GENAI_MESSAGE_CONTENT_MAX_LENGTH` | Span 正文单个属性的长度上限，支持正整数或 `unlimited` | 未设置 |
+
+### Span 正文长度限制
+
+开启 Span 正文采集后，设置 `OTEL_INSTRUMENTATION_GENAI_MESSAGE_CONTENT_MAX_LENGTH=4096`，
+每个字段最多保留 4096 个 UTF-16 码元，包含 JSON 结构和转义字符。未设置、留空或配置无效时沿用原有行为。
+长度限制不会开启采集，也不会改变结构化事件。
+
+- 工具参数和结果保留文本前缀。已序列化的 JSON 仅移除无关空白，仍超限时省略该字段。
+- 输入优先保留最近的完整消息。输出和系统指令按原顺序保留。单条消息也放不下时，优先保留正文前缀。
+
+例如，`gen_ai.output.messages` 截断后，`loongsuite.output.messages.limit_action` 为 `truncated`，
+`loongsuite.output.messages.original_length` 记录原始序列化长度。无法保留内容时，处理动作为 `omitted`。
+
+已自行采集内容的集成可在写入 Span 前调用 `getContentAttributes(key, value, limit?)`。
+请传入序列化前的消息数组，以便按消息取舍。显式传入的长度只在本次调用中优先于环境变量。
 
 ## 支持的操作类型
 

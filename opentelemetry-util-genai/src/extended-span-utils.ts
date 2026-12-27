@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import type { Span } from "@opentelemetry/api";
+import { getContentAttributes } from "./content.js";
 import type { GenAIError } from "./types.js";
 import { ContentCapturingMode } from "./types.js";
 import type {
@@ -92,7 +93,7 @@ import {
 } from "./semconv/gen-ai-extended-attributes.js";
 import {
   applyCommonGenAiAttributes,
-  applyPassthroughAttributes,
+  applySpanOverrides,
   getLlmMessagesAttributesForSpan,
   getToolDefinitionsForSpan,
   type EventLogger,
@@ -204,16 +205,16 @@ function getToolCallDataAttributes(
 
   const attrs: Record<string, unknown> = {};
   if (toolCallArguments != null) {
-    attrs[GEN_AI_TOOL_CALL_ARGUMENTS] =
-      typeof toolCallArguments === "string"
-        ? toolCallArguments
-        : genAiJsonDumps(toolCallArguments);
+    Object.assign(
+      attrs,
+      getContentAttributes(GEN_AI_TOOL_CALL_ARGUMENTS, toolCallArguments),
+    );
   }
   if (toolCallResult != null) {
-    attrs[GEN_AI_TOOL_CALL_RESULT] =
-      typeof toolCallResult === "string"
-        ? toolCallResult
-        : genAiJsonDumps(toolCallResult);
+    Object.assign(
+      attrs,
+      getContentAttributes(GEN_AI_TOOL_CALL_RESULT, toolCallResult),
+    );
   }
   return attrs;
 }
@@ -264,10 +265,7 @@ export function applyExecuteToolFinishAttributes(
     ),
   );
   applyCommonGenAiAttributes(attrs, invocation);
-  if (invocation.attributes) {
-    Object.assign(attrs, invocation.attributes);
-  }
-  applyPassthroughAttributes(attrs, invocation.passthroughAttributes);
+  applySpanOverrides(attrs, invocation);
 
   span.setAttributes(attrs as Record<string, string | number | boolean>);
 }
@@ -413,10 +411,7 @@ export function applyInvokeAgentFinishAttributes(
     getToolDefinitionsForSpan(invocation.toolDefinitions),
   );
   applyCommonGenAiAttributes(attrs, invocation);
-  if (invocation.attributes) {
-    Object.assign(attrs, invocation.attributes);
-  }
-  applyPassthroughAttributes(attrs, invocation.passthroughAttributes);
+  applySpanOverrides(attrs, invocation);
 
   span.setAttributes(attrs as Record<string, string | number | boolean>);
 }
@@ -646,10 +641,7 @@ export function applyEntryFinishAttributes(
     ),
   );
   applyCommonGenAiAttributes(attrs, invocation);
-  if (invocation.attributes) {
-    Object.assign(attrs, invocation.attributes);
-  }
-  applyPassthroughAttributes(attrs, invocation.passthroughAttributes);
+  applySpanOverrides(attrs, invocation);
 
   span.setAttributes(attrs as Record<string, string | number | boolean>);
 }
@@ -674,10 +666,7 @@ export function applyReactStepFinishAttributes(
     attrs[GEN_AI_REACT_ROUND] = invocation.round;
   }
   applyCommonGenAiAttributes(attrs, invocation);
-  if (invocation.attributes) {
-    Object.assign(attrs, invocation.attributes);
-  }
-  applyPassthroughAttributes(attrs, invocation.passthroughAttributes);
+  applySpanOverrides(attrs, invocation);
 
   span.setAttributes(attrs as Record<string, string | number | boolean>);
 }
