@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import type { Span } from "@opentelemetry/api";
-import { getContentAttributes } from "./content.js";
+import { formatContent, getContentLengthLimit, markers } from "./content.js";
 import type { GenAIError } from "./types.js";
 import { ContentCapturingMode } from "./types.js";
 import type {
@@ -197,27 +197,10 @@ export function applyCreateAgentFinishAttributes(
 
 // ==================== Execute Tool ====================
 
-function getToolCallDataAttributes(
-  toolCallArguments: unknown,
-  toolCallResult: unknown,
-): Record<string, unknown> {
-  if (!shouldCaptureContentInSpan()) return {};
-
-  const attrs: Record<string, unknown> = {};
-  if (toolCallArguments != null) {
-    Object.assign(
-      attrs,
-      getContentAttributes(GEN_AI_TOOL_CALL_ARGUMENTS, toolCallArguments),
-    );
-  }
-  if (toolCallResult != null) {
-    Object.assign(
-      attrs,
-      getContentAttributes(GEN_AI_TOOL_CALL_RESULT, toolCallResult),
-    );
-  }
-  return attrs;
-}
+const toolFields = [
+  { ...markers(GEN_AI_TOOL_CALL_ARGUMENTS), source: "toolCallArguments" },
+  { ...markers(GEN_AI_TOOL_CALL_RESULT), source: "toolCallResult" },
+] as const;
 
 export function applyExecuteToolFinishAttributes(
   span: Span,
@@ -257,13 +240,18 @@ export function applyExecuteToolFinishAttributes(
     attrs[GEN_AI_SKILL_DESCRIPTION] = invocation.skillDescription;
   }
 
-  Object.assign(
-    attrs,
-    getToolCallDataAttributes(
-      invocation.toolCallArguments,
-      invocation.toolCallResult,
-    ),
-  );
+  if (shouldCaptureContentInSpan()) {
+    const { attributes } = invocation;
+    const limit = getContentLengthLimit();
+    for (const { key, action, source } of toolFields) {
+      // Preserve legacy serialization when the limit is unset.
+      if (limit && attributes && (Object.hasOwn(attributes, key) || attributes[action] === "omitted")) {
+        continue;
+      }
+      const value = invocation[source];
+      if (value != null) Object.assign(attrs, formatContent(key, value, limit));
+    }
+  }
   applyCommonGenAiAttributes(attrs, invocation);
   applySpanOverrides(attrs, invocation);
 

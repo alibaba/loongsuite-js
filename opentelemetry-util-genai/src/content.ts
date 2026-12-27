@@ -33,7 +33,7 @@ const fields = [
 type Field = (typeof fields)[number];
 type Attributes = Record<string, string | number>;
 
-function markers(key: Field) {
+export function markers(key: Field) {
   const prefix = key.replace("gen_ai.", "loongsuite.");
   return { key, action: prefix + ".limit_action", original: prefix + ".original_length" };
 }
@@ -64,9 +64,8 @@ const numbers = /(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?[ \n\r\t]*,[ \n\r
 
 // undefined = plain text, null = valid JSON that cannot fit.
 function compactJson(text: string, limit: number): string | null | undefined {
-  let pos = 0,
-    start = 0,
-    compact: string | null = "";
+  let pos = 0, start = 0;
+  let compact: string | null = "";
   const stack: string[] = [];
   function match(re: RegExp) {
     re.lastIndex = pos;
@@ -76,12 +75,11 @@ function compactJson(text: string, limit: number): string | null | undefined {
   }
   function skipSpace() {
     const end = pos;
-    if (match(space) || pos === text.length) {
-      if (compact !== null) {
-        compact = compact.length + end - start > limit ? null : compact + text.slice(start, end);
-      }
-      start = pos;
+    if (!match(space) && pos < text.length) return;
+    if (compact !== null) {
+      compact = compact.length + end - start > limit ? null : compact + text.slice(start, end);
     }
+    start = pos;
   }
   function readString() {
     if (text[pos++] !== '"') return false;
@@ -101,9 +99,7 @@ function compactJson(text: string, limit: number): string | null | undefined {
     } else if (stack.length && (compact === null || compact.length + pos - start > limit)) {
       compact = null;
       // Validate long numeric arrays in batches, leaving the final item.
-      while (match(numbers)) {
-        /* advance */
-      }
+      while (match(numbers)) { /* skip full batches */ }
     }
     const open = text[pos];
     if (open === "[" || open === "{") {
@@ -150,6 +146,11 @@ function measure(text: string, room = Infinity, json = true) {
     end += width;
   }
   return { length, end };
+}
+
+export function limitText(key: Field, text: string, limit: number): Attributes {
+  const { end } = measure(text, limit, false);
+  return limited(key, text.length, text.slice(0, end));
 }
 
 function limited(key: Field, length?: number, value?: string): Attributes {
@@ -207,21 +208,13 @@ function messages(key: Field, list: Item[], limit: number): Attributes {
   let length = 2;
   for (let i = 0; i < list.length; i++) {
     const item = list[recent ? list.length - i - 1 : i];
-    // Once the budget is full, count ordinary chat turns without serializing them.
-    if (
-      i &&
-      recent &&
-      length > limit &&
-      typeof item.role === "string" &&
-      Array.isArray(item.parts) &&
-      item.parts.length === 1 &&
-      Object.keys(item).length === 2
-    ) {
+    // Count discarded single-text inputs without serializing each message.
+    if (recent && i && length > limit && Array.isArray(item.parts) && item.parts.length === 1) {
       const part = item.parts[0];
       if (
-        part?.type === "text" &&
-        typeof part.content === "string" &&
-        Object.keys(part).length === 2
+        part?.type === "text" && typeof part.content === "string" &&
+        typeof item.role === "string" &&
+        Object.keys(item).length === 2 && Object.keys(part).length === 2
       ) {
         length += 1 + textEnvelope + measure(item.role).length + measure(part.content).length;
         continue;
@@ -247,6 +240,10 @@ export function getContentAttributes(
   value: unknown,
   limit = getContentLengthLimit(),
 ): Attributes {
+  return formatContent(key, value, limit);
+}
+
+export function formatContent(key: Field, value: unknown, limit: number | undefined): Attributes {
   try {
     if (limit === undefined || !Number.isSafeInteger(limit) || limit < 1) {
       return { [key]: typeof value === "string" ? value : genAiJsonDumps(value) };
@@ -261,11 +258,7 @@ export function getContentAttributes(
     if (value.length <= limit) return { [key]: value };
     const compact = compactJson(value, limit);
     if (compact) return { [key]: compact };
-    return limited(
-      key,
-      value.length,
-      compact === null ? undefined : value.slice(0, measure(value, limit, false).end),
-    );
+    return compact === null ? limited(key, value.length) : limitText(key, value, limit);
   } catch (error) {
     if (limit === undefined) throw error; // Preserve the unconfigured path.
     // A failed serialization must not replace the application's result or error.

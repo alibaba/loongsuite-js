@@ -242,6 +242,72 @@ it("preserves markers provided by an integration after applying its own limit", 
   expect(attributes[result]).toBe("abc");
 });
 
+it.each([
+  ["12345 lines", 4, "1234"],
+  ["false start", 4, "fals"],
+  ["hello world", 4, "hell"],
+  ["abc😀def", 4, "abc"],
+  ["😀😀😀", 1, undefined],
+] as const)(
+  "preserves the original length when tightening a tool prefix: %s",
+  (raw, limit, expected) => {
+    vi.stubEnv(LENGTH, String(limit));
+    const attributes = {
+      ...getContentAttributes(args, raw, 5),
+      ...getContentAttributes(result, raw, 5),
+    };
+    handler.executeTool(createExecuteToolInvocation("lookup", { attributes }), () => {});
+    const attrs = exporter.getFinishedSpans()[0].attributes;
+    for (const key of [args, result]) {
+      const prefix = key.replace("gen_ai.", "loongsuite.");
+      expect(attrs[key]).toBe(expected);
+      expect(attrs[prefix + ".original_length"]).toBe(raw.length);
+      expect(attrs[prefix + ".limit_action"]).toBe(expected ? "truncated" : "omitted");
+    }
+  },
+);
+
+it.each([undefined, "", "invalid", "4", "unlimited"])(
+  "skips serialization of overridden fields only with a configured limit (%s)",
+  (limit) => {
+    vi.stubEnv(LENGTH, limit);
+    const toJSON = vi.fn(() => "original");
+    const inv = createExecuteToolInvocation("lookup", {
+      toolCallArguments: { toJSON },
+      toolCallResult: { toJSON },
+      attributes: { [args]: "ok", ...getContentAttributes(result, { data: "large" }, 4) },
+      passthroughAttributes: { [result]: "fallback" },
+    });
+    handler.executeTool(inv, () => {});
+    expect(toJSON).toHaveBeenCalledTimes(limit === "4" || limit === "unlimited" ? 0 : 2);
+    const attrs = exporter.getFinishedSpans()[0].attributes;
+    expect(attrs[args]).toBe("ok");
+    expect(attrs[result]).toBeUndefined();
+    expect(attrs["loongsuite.tool.call.result.limit_action"]).toBe("omitted");
+  },
+);
+
+it("keeps managed tool data ahead of passthrough and honors pre-limited fallback text", () => {
+  vi.stubEnv(LENGTH, "4");
+  const inv = createExecuteToolInvocation("lookup", {
+    toolCallArguments: "real",
+    passthroughAttributes: {
+      ...getContentAttributes(args, { data: "other" }, 4),
+      ...getContentAttributes(result, "12345 lines", 5),
+    },
+  });
+  handler.executeTool(inv, () => {});
+  const attrs = exporter.getFinishedSpans()[0].attributes;
+  expect(attrs["loongsuite.tool.call.arguments.limit_action"]).toBeUndefined();
+  expect(attrs["loongsuite.tool.call.arguments.original_length"]).toBeUndefined();
+  expect(attrs).toMatchObject({
+    [args]: "real",
+    [result]: "1234",
+    "loongsuite.tool.call.result.original_length": 11,
+    "loongsuite.tool.call.result.limit_action": "truncated",
+  });
+});
+
 it("fits complete emoji after an escape", () => {
   const exact = JSON.stringify([user('"😀')]);
   const attrs = getContentAttributes(input, [user('"😀\t' + "x".repeat(80))], exact.length + 1);

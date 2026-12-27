@@ -11,8 +11,8 @@ import {
 process.env.OTEL_SEMCONV_STABILITY_OPT_IN = "gen_ai_latest_experimental";
 process.env.OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT = "SPAN_ONLY";
 const handler = new ExtendedTelemetryHandler({ tracerProvider: new BasicTracerProvider() });
-const tool = (toolCallResult) => () =>
-  handler.executeTool(createExecuteToolInvocation("lookup", { toolCallResult }), () => {});
+const tool = (toolCallResult, attributes = {}) => () =>
+  handler.executeTool(createExecuteToolInvocation("lookup", { toolCallResult, attributes }), () => {});
 const chat = (content, count = 1) => {
   const inputMessages = Array.from({ length: count }, () => ({
     role: "user",
@@ -34,9 +34,11 @@ function median(run, iterations, limit) {
 }
 
 const rows = {};
+const integers = "[" + "12345, ".repeat(999999) + "12345]";
 for (const [name, run, iterations] of [
   ["short tool", tool("ok"), 1000],
-  ["1M integers", tool("[" + "12345, ".repeat(999999) + "12345]"), 1],
+  ["1M integers", tool(integers), 1],
+  ["1M overridden", tool(integers, { "gen_ai.tool.call.result": "ok" }), 50],
   ["bracketed text", tool("[2026-12-25] " + "x".repeat(8192) + " [ok]"), 100],
   ["1 MiB text", chat("x".repeat(1024 * 1024)), 5],
   ["escaped text", chat('问"\n😀'.repeat(20000)), 5],

@@ -18,6 +18,7 @@ import {
   contentFields,
   getContentAttributes,
   getContentLengthLimit,
+  limitText,
 } from "./content.js";
 import type {
   LLMInvocation,
@@ -473,37 +474,41 @@ export function applySpanOverrides(
 ): void {
   if (!passthroughAttributes && !Object.keys(attributes ?? {}).length) return;
   if (attributes) Object.assign(attrs, attributes);
-  applyPassthroughAttributes(attrs, passthroughAttributes);
   const limit = getContentLengthLimit();
+  const managed = limit && passthroughAttributes ? new Set(Object.keys(attrs)) : undefined;
+  applyPassthroughAttributes(attrs, passthroughAttributes);
   for (const { key, action, original } of contentFields) {
-    // An explicit omission has no content key to overwrite the managed value.
     if (attributes?.[action] === "omitted") {
       delete attrs[key];
       if (!Object.hasOwn(attributes, original)) delete attrs[original];
       continue;
     }
-    if (!limit || limit === Infinity) continue;
+    if (!limit) continue;
     const override = attributes && Object.hasOwn(attributes, key);
-    if (override) {
-      if (!Object.hasOwn(attributes, action)) delete attrs[action];
-      if (!Object.hasOwn(attributes, original)) delete attrs[original];
-    } else if (!passthroughAttributes || !Object.hasOwn(passthroughAttributes, key)) {
-      continue;
-    } else if (attrs[action] === "omitted") {
-      delete attrs[key];
-      continue;
+    // A fallback must not attach its markers to an existing value.
+    if (override || (managed?.has(key) && !managed.has(action))) {
+      if (attributes?.[action] == null) delete attrs[action];
+      if (attributes?.[original] == null) delete attrs[original];
+    } else {
+      if (!passthroughAttributes || !Object.hasOwn(passthroughAttributes, key)) continue;
+      if (attrs[action] === "omitted") delete attrs[key];
     }
+    if (limit === Infinity) continue;
     const value = attrs[key];
     if (Array.isArray(value)) {
-      // Raw message arrays are not valid OTel attributes. Only serialize
-      // them when an integration explicitly overrides a captured field.
       if (!shouldCaptureContentInSpan()) continue;
       if (!override && value.some((v) => v != null && typeof v === "object")) continue;
-    } else if (typeof value !== "string" || value.length <= limit) {
-      continue;
-    }
+    } else if (typeof value !== "string" || value.length <= limit) continue;
+
+    // A truncated tool prefix may look like a JSON scalar.
+    const truncated = attrs[action] === "truncated";
+    const length = attrs[original];
+    const limited = truncated && key.startsWith("gen_ai.tool.") && typeof value === "string"
+      ? limitText(key, value, limit)
+      : getContentAttributes(key, value, limit);
+    if (truncated && typeof length === "number") limited[original] = length;
     delete attrs[key];
-    Object.assign(attrs, getContentAttributes(key, value, limit));
+    Object.assign(attrs, limited);
   }
 }
 
