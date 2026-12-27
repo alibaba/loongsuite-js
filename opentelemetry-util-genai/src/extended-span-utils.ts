@@ -201,7 +201,7 @@ function getToolCallDataAttributes(
   toolCallArguments: unknown,
   toolCallResult: unknown,
 ): Record<string, unknown> {
-  if (!isExperimentalMode() || !shouldCaptureContentInSpan()) return {};
+  if (!shouldCaptureContentInSpan()) return {};
 
   const attrs: Record<string, unknown> = {};
   if (toolCallArguments != null) {

@@ -2,9 +2,10 @@
 
 ## Unreleased
 
+### Features
+
 - 支持通过 `OTEL_INSTRUMENTATION_GENAI_MESSAGE_CONTENT_MAX_LENGTH` 分别限制
   Span 上的工具参数、工具结果、模型输入输出和系统指令长度。未设置时沿用原有行为。
-  ([#70](https://github.com/alibaba/loongsuite-js/issues/70))
 
 ## 0.1.1 (2026-08-15)
 

@@ -5,6 +5,7 @@ import {
   SimpleSpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
 import {
+  convertEventLogToReadableSpans,
   createExecuteToolInvocation,
   createLLMInvocation,
   ExtendedTelemetryHandler,
@@ -67,9 +68,30 @@ it.each([undefined, "", "  ", "unlimited", "0", "-1", "1.5", "1e3"])(
 it.each(["NO_CONTENT", "EVENT_ONLY"])("respects %s", (mode) => {
   vi.stubEnv(CAPTURE, mode);
   expect(tool("secret")[result]).toBeUndefined();
-  handler.llm(createLLMInvocation({ inputMessages: [user("secret")] }), () => {});
+  const messages = [user("secret")];
+  handler.llm(createLLMInvocation({ inputMessages: messages }), () => {});
   expect(exporter.getFinishedSpans()[1].attributes[input]).toBeUndefined();
+  handler.llm(createLLMInvocation({ attributes: { [input]: messages } }), () => {});
+  expect(exporter.getFinishedSpans()[2].attributes[input]).toBeUndefined();
 });
+
+it.each(["NO_CONTENT", "EVENT_ONLY", "SPAN_ONLY"])(
+  "keeps event-log passthrough from expanding capture in %s",
+  async (mode) => {
+    vi.stubEnv(CAPTURE, mode);
+    const base = { "gen_ai.turn.id": "turn", "gen_ai.step.id": "step" };
+    const records = [
+      { ...base, "event.name": "llm.request", [input]: [user("question")] },
+      { ...base, "event.name": "llm.response" },
+    ];
+    const { spans } = await convertEventLogToReadableSpans(records, { passthroughKeys: [input] });
+    expect(spans.length).toBeGreaterThan(1);
+    const captured = spans.filter((span) => input in span.attributes);
+    expect(captured.map((span) => span.attributes["gen_ai.span.kind"])).toEqual(
+      mode === "SPAN_ONLY" ? ["LLM"] : [],
+    );
+  },
+);
 
 it("keeps the latest input and visible answer without changing events or the response", () => {
   vi.stubEnv(CAPTURE, "SPAN_AND_EVENT");
@@ -97,6 +119,19 @@ it("keeps the latest input and visible answer without changing events or the res
     expect(attrs[prefix + ".limit_action"]).toBe("truncated");
     expect(attrs[prefix + ".original_length"]).toBe(JSON.stringify(event[key]).length);
   }
+});
+
+it("prioritizes the answer over nested reasoning only when the choice exceeds the limit", () => {
+  const message = { role: "assistant", content: "answer" };
+  const choices = [{ index: 0, message: { ...message, reasoning_content: "r".repeat(500) } }];
+  const full = JSON.stringify(choices);
+  expect(getContentAttributes(output, choices, full.length)).toEqual({ [output]: full });
+  expect(getContentAttributes(output, choices)).toEqual({
+    [output]: JSON.stringify([{ index: 0, message }]),
+    "loongsuite.output.messages.limit_action": "truncated",
+    "loongsuite.output.messages.original_length": full.length,
+  });
+  expect(JSON.stringify(choices)).toBe(full);
 });
 
 it("keeps a contiguous prefix in nested provider choices", () => {
@@ -187,6 +222,17 @@ it("honors attribute precedence without restoring an omitted result", () => {
   expect(exporter.getFinishedSpans()[1].attributes["loongsuite.input.messages.limit_action"]).toBe(
     "omitted",
   );
+});
+
+it.each([undefined, "128", "unlimited"])("honors an explicit omission with %s", (limit) => {
+  vi.stubEnv(LENGTH, limit);
+  const toolCallResult = { data: "x".repeat(20) };
+  const attributes = getContentAttributes(result, toolCallResult, 5);
+  const inv = createExecuteToolInvocation("lookup", { toolCallResult, attributes });
+  handler.executeTool(inv, () => {});
+  const attrs = exporter.getFinishedSpans()[0].attributes;
+  expect(attrs[result]).toBeUndefined();
+  expect(attrs).toMatchObject(attributes);
 });
 
 it("preserves markers provided by an integration after applying its own limit", () => {

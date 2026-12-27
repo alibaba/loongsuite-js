@@ -23,15 +23,22 @@ import {
   GEN_AI_TOOL_CALL_RESULT,
 } from "./semconv/gen-ai-extended-attributes.js";
 
-export const contentFields = [
+const fields = [
   GEN_AI_INPUT_MESSAGES,
   GEN_AI_OUTPUT_MESSAGES,
   GEN_AI_SYSTEM_INSTRUCTIONS,
   GEN_AI_TOOL_CALL_ARGUMENTS,
   GEN_AI_TOOL_CALL_RESULT,
 ] as const;
-type Field = (typeof contentFields)[number];
+type Field = (typeof fields)[number];
 type Attributes = Record<string, string | number>;
+
+function markers(key: Field) {
+  const prefix = key.replace("gen_ai.", "loongsuite.");
+  return { key, action: prefix + ".limit_action", original: prefix + ".original_length" };
+}
+
+export const contentFields = fields.map(markers);
 
 let lastInvalid: string | undefined;
 
@@ -145,12 +152,10 @@ function measure(text: string, room = Infinity, json = true) {
   return { length, end };
 }
 
-function limited(key: Field, length: number, value?: string): Attributes {
-  const name = key.replace("gen_ai.", "loongsuite.");
-  const attrs: Attributes = {
-    [name + ".original_length"]: length,
-    [name + ".limit_action"]: value ? "truncated" : "omitted",
-  };
+function limited(key: Field, length?: number, value?: string): Attributes {
+  const { action, original } = markers(key);
+  const attrs: Attributes = { [action]: value ? "truncated" : "omitted" };
+  if (length !== undefined) attrs[original] = length;
   if (value) attrs[key] = value;
   return attrs;
 }
@@ -168,12 +173,14 @@ function fitText(item: Item, room: number): string | undefined {
     if (typeof part?.content !== "string" || !part.content) continue;
     if (part.type !== "text" && (parts || !["assistant", "user", "system"].includes(part.role)))
       continue;
-    room -= genAiJsonDumps({ ...part, content: "" }).length;
+    const visible = { ...part, content: "" };
+    delete visible.reasoning_content;
+    room -= genAiJsonDumps(visible).length;
     if (room <= 0) break;
     const { length, end } = measure(part.content, room);
-    const content = part.content.slice(0, end);
-    if (content) kept.push({ ...part, content });
-    if (content.length < part.content.length) break;
+    visible.content = part.content.slice(0, end);
+    if (end) kept.push(visible);
+    if (end < part.content.length) break;
     room -= length + 1; // comma
   }
   if (!kept.length) return undefined;
@@ -262,6 +269,6 @@ export function getContentAttributes(
   } catch (error) {
     if (limit === undefined) throw error; // Preserve the unconfigured path.
     // A failed serialization must not replace the application's result or error.
-    return { [key.replace("gen_ai.", "loongsuite.") + ".limit_action"]: "omitted" };
+    return limited(key);
   }
 }

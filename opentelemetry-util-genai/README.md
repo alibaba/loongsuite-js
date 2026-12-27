@@ -133,26 +133,17 @@ handler.memory(createMemoryInvocation("search", { userId: "user-1" }), (inv) => 
 
 ### Span content limits
 
-With span capture enabled, set `OTEL_INSTRUMENTATION_GENAI_MESSAGE_CONTENT_MAX_LENGTH=4096`
-to allow 4,096 UTF-16 code units per field, including JSON syntax and escapes.
-Unset, empty or invalid values preserve existing behavior. The limit does not
-enable capture or change structured events.
+In `SPAN_ONLY` or `SPAN_AND_EVENT` mode, a limit of `4096` allows 4,096 UTF-16
+code units per attribute, including JSON syntax and escapes. Unset, empty or
+invalid values preserve existing behavior. The limit does not affect events.
 
-- Tool arguments and results keep a text prefix. Serialized JSON is compacted
-  without changing values and omitted if it still exceeds the limit.
-- Input messages keep the most recent complete turns. Outputs and system
-  instructions keep their original order. If the first eligible message cannot
-  fit, visible text takes priority over reasoning.
+- Tool arguments and results keep a text prefix. JSON is compacted, then
+  omitted if it still exceeds the limit.
+- Inputs keep the latest complete messages. Outputs and system instructions
+  keep their order. For oversized messages, answers take priority over reasoning.
 
-For example, a shortened `gen_ai.output.messages` sets
-`loongsuite.output.messages.limit_action` to `truncated` and records the original
-serialized length in `loongsuite.output.messages.original_length`. If no content
-fits, the action is `omitted`.
-
-Integrations that already capture content can call
-`getContentAttributes(key, value, limit?)` before writing to a span. Pass
-message arrays before serialization to retain individual messages. An explicit
-limit overrides the environment for that call.
+For example, `loongsuite.output.messages.limit_action` reports `truncated` or
+`omitted`, and `loongsuite.output.messages.original_length` records the original serialized length.
 
 ## Multimodal messages
 
@@ -240,6 +231,10 @@ This library follows the [OpenTelemetry GenAI Semantic Conventions](https://open
 
 - `getTelemetryHandler(options?)` — Get or create the default `TelemetryHandler`
 - `getExtendedTelemetryHandler(options?)` — Get or create the default `ExtendedTelemetryHandler`
+
+### Span attributes
+
+- `getContentAttributes(key, value, limit?)` — Format captured content for a span. Pass message arrays before serialization to preserve message boundaries.
 
 ## Event Log → Trace conversion
 

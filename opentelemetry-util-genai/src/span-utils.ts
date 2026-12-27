@@ -13,8 +13,12 @@
 // limitations under the License.
 
 import type { Span, Context } from "@opentelemetry/api";
-import { contentFields, getContentAttributes, getContentLengthLimit } from "./content.js";
 import { SpanStatusCode, propagation } from "@opentelemetry/api";
+import {
+  contentFields,
+  getContentAttributes,
+  getContentLengthLimit,
+} from "./content.js";
 import type {
   LLMInvocation,
   GenAIError,
@@ -68,6 +72,7 @@ import {
 import {
   isExperimentalMode,
   getContentCapturingMode,
+  shouldCaptureContentInSpan,
   shouldEmitEvent,
   genAiJsonDumps,
 } from "./utils.js";
@@ -295,14 +300,7 @@ export function getLlmMessagesAttributesForSpan(
   outputMessages: OutputMessage[],
   systemInstruction?: MessagePart[] | null,
 ): Record<string, unknown> {
-  if (!isExperimentalMode()) return {};
-  const mode = getContentCapturingMode();
-  if (
-    mode !== ContentCapturingMode.SPAN_ONLY &&
-    mode !== ContentCapturingMode.SPAN_AND_EVENT
-  ) {
-    return {};
-  }
+  if (!shouldCaptureContentInSpan()) return {};
 
   const attrs: Record<string, unknown> = {};
   if (inputMessages.length) {
@@ -473,26 +471,39 @@ export function applySpanOverrides(
   attrs: Record<string, unknown>,
   { attributes, passthroughAttributes }: Pick<LLMInvocation, "attributes" | "passthroughAttributes">,
 ): void {
+  if (!passthroughAttributes && !Object.keys(attributes ?? {}).length) return;
   if (attributes) Object.assign(attrs, attributes);
   applyPassthroughAttributes(attrs, passthroughAttributes);
-  for (const key of contentFields) {
-    const override = attributes && Object.hasOwn(attributes, key);
-    if (!override && !(passthroughAttributes && Object.hasOwn(passthroughAttributes, key))) continue;
-    const limit = getContentLengthLimit();
-    if (!limit || limit === Infinity) return;
-    const prefix = key.replace("gen_ai.", "loongsuite.");
-    if (override) {
-      for (const marker of [prefix + ".limit_action", prefix + ".original_length"]) {
-        if (!Object.hasOwn(attributes, marker)) delete attrs[marker];
-      }
-    } else if (attrs[prefix + ".limit_action"] === "omitted") {
+  const limit = getContentLengthLimit();
+  for (const { key, action, original } of contentFields) {
+    // An explicit omission has no content key to overwrite the managed value.
+    if (attributes?.[action] === "omitted") {
       delete attrs[key];
+      if (!Object.hasOwn(attributes, original)) delete attrs[original];
+      continue;
+    }
+    if (!limit || limit === Infinity) continue;
+    const override = attributes && Object.hasOwn(attributes, key);
+    if (override) {
+      if (!Object.hasOwn(attributes, action)) delete attrs[action];
+      if (!Object.hasOwn(attributes, original)) delete attrs[original];
+    } else if (!passthroughAttributes || !Object.hasOwn(passthroughAttributes, key)) {
+      continue;
+    } else if (attrs[action] === "omitted") {
+      delete attrs[key];
+      continue;
     }
     const value = attrs[key];
-    if ((typeof value === "string" && value.length > limit) || Array.isArray(value)) {
-      delete attrs[key];
-      Object.assign(attrs, getContentAttributes(key, value, limit));
+    if (Array.isArray(value)) {
+      // Raw message arrays are not valid OTel attributes. Only serialize
+      // them when an integration explicitly overrides a captured field.
+      if (!shouldCaptureContentInSpan()) continue;
+      if (!override && value.some((v) => v != null && typeof v === "object")) continue;
+    } else if (typeof value !== "string" || value.length <= limit) {
+      continue;
     }
+    delete attrs[key];
+    Object.assign(attrs, getContentAttributes(key, value, limit));
   }
 }
 
