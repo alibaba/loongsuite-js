@@ -148,9 +148,14 @@ function measure(text: string, room = Infinity, json = true) {
   return { length, end };
 }
 
+// V8 slices can pin the full tool result until a batch is exported.
+function detached(text: string): string {
+  return Buffer.from(text, "utf16le").toString("utf16le");
+}
+
 export function limitText(key: Field, text: string, limit: number): Attributes {
   const { end } = measure(text, limit, false);
-  return limited(key, text.length, text.slice(0, end));
+  return limited(key, text.length, detached(text.slice(0, end)));
 }
 
 function limited(key: Field, length?: number, value?: string): Attributes {
@@ -234,12 +239,10 @@ function messages(key: Field, list: Item[], limit: number): Attributes {
   return limited(key, length, kept.length ? value : undefined);
 }
 
-/** Format one already-captured span field. Callers retain control of capture. */
-export function getContentAttributes(
-  key: Field,
-  value: unknown,
-  limit = getContentLengthLimit(),
-): Attributes {
+/** Apply both limits while messages are still structured. Callers control capture. */
+export function getContentAttributes(key: Field, value: unknown, limit?: number): Attributes {
+  const env = getContentLengthLimit();
+  if (env) limit = limit && Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, env) : env;
   return formatContent(key, value, limit);
 }
 
@@ -257,7 +260,7 @@ export function formatContent(key: Field, value: unknown, limit: number | undefi
     }
     if (value.length <= limit) return { [key]: value };
     const compact = compactJson(value, limit);
-    if (compact) return { [key]: compact };
+    if (compact) return { [key]: detached(compact) };
     return compact === null ? limited(key, value.length) : limitText(key, value, limit);
   } catch (error) {
     if (limit === undefined) throw error; // Preserve the unconfigured path.

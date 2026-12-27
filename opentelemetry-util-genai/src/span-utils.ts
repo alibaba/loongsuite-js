@@ -16,6 +16,7 @@ import type { Span, Context } from "@opentelemetry/api";
 import { SpanStatusCode, propagation } from "@opentelemetry/api";
 import {
   contentFields,
+  formatContent,
   getContentAttributes,
   getContentLengthLimit,
   limitText,
@@ -475,25 +476,20 @@ export function applySpanOverrides(
   if (!passthroughAttributes && !Object.keys(attributes ?? {}).length) return;
   if (attributes) Object.assign(attrs, attributes);
   const limit = getContentLengthLimit();
-  const managed = limit && passthroughAttributes ? new Set(Object.keys(attrs)) : undefined;
+  const managed = passthroughAttributes && new Set(Object.keys(attrs));
   applyPassthroughAttributes(attrs, passthroughAttributes);
   for (const { key, action, original } of contentFields) {
-    if (attributes?.[action] === "omitted") {
-      delete attrs[key];
-      if (!Object.hasOwn(attributes, original)) delete attrs[original];
-      continue;
-    }
-    if (!limit) continue;
     const override = attributes && Object.hasOwn(attributes, key);
-    // A fallback must not attach its markers to an existing value.
-    if (override || (managed?.has(key) && !managed.has(action))) {
+    // Keep the winning value and its markers together, even without an env limit.
+    if (override || attributes?.[action] === "omitted") {
       if (attributes?.[action] == null) delete attrs[action];
       if (attributes?.[original] == null) delete attrs[original];
-    } else {
-      if (!passthroughAttributes || !Object.hasOwn(passthroughAttributes, key)) continue;
-      if (attrs[action] === "omitted") delete attrs[key];
-    }
-    if (limit === Infinity) continue;
+    } else if (managed?.has(key) || managed?.has(action)) {
+      if (!managed.has(action)) delete attrs[action];
+      if (!managed.has(original)) delete attrs[original];
+    } else if (!passthroughAttributes || !Object.hasOwn(passthroughAttributes, key)) continue;
+    if (attrs[action] === "omitted") delete attrs[key];
+    if (!limit || limit === Infinity) continue;
     const value = attrs[key];
     if (Array.isArray(value)) {
       if (!shouldCaptureContentInSpan()) continue;
@@ -505,7 +501,7 @@ export function applySpanOverrides(
     const length = attrs[original];
     const limited = truncated && key.startsWith("gen_ai.tool.") && typeof value === "string"
       ? limitText(key, value, limit)
-      : getContentAttributes(key, value, limit);
+      : formatContent(key, value, limit);
     if (truncated && typeof length === "number") limited[original] = length;
     delete attrs[key];
     Object.assign(attrs, limited);

@@ -195,7 +195,7 @@ handler.memory(createMemoryInvocation("search", { userId: "user-1" }), (inv) => 
 
 ### Span 属性
 
-- `getContentAttributes(key, value, limit?)` — 将已采集的内容转换为 Span 属性。传入序列化前的消息数组可保留消息边界。
+- `getContentAttributes(key, value, limit?)` — 将已采集的内容转换为 Span 属性，同时设置 `limit` 和环境变量时取较小值。传入序列化前的消息数组可保留消息边界。
 
 ## Event Log → Trace 转换
 

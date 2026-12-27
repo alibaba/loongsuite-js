@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   BasicTracerProvider,
+  BatchSpanProcessor,
   InMemorySpanExporter,
   SimpleSpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
@@ -125,8 +126,10 @@ it("prioritizes the answer over nested reasoning only when the choice exceeds th
   const message = { role: "assistant", content: "answer" };
   const choices = [{ index: 0, message: { ...message, reasoning_content: "r".repeat(500) } }];
   const full = JSON.stringify(choices);
+  vi.stubEnv(LENGTH, "unlimited");
   expect(getContentAttributes(output, choices, full.length)).toEqual({ [output]: full });
-  expect(getContentAttributes(output, choices)).toEqual({
+  vi.stubEnv(LENGTH, "128");
+  expect(getContentAttributes(output, choices, full.length)).toEqual({
     [output]: JSON.stringify([{ index: 0, message }]),
     "loongsuite.output.messages.limit_action": "truncated",
     "loongsuite.output.messages.original_length": full.length,
@@ -135,6 +138,7 @@ it("prioritizes the answer over nested reasoning only when the choice exceeds th
 });
 
 it("keeps a contiguous prefix in nested provider choices", () => {
+  vi.stubEnv(LENGTH, undefined);
   const full = "a".repeat(49000) + "b".repeat(2000) + "c".repeat(500);
   const choices = (content: string) => [{ index: 0, message: { role: "assistant", content } }];
   expect(getContentAttributes(output, choices(full), 60000)).toEqual({
@@ -192,7 +196,15 @@ it.each(["128", "unlimited"])("isolates serialization errors with %s", (limit) =
       throw new Error("serialization");
     },
   };
-  expect(tool(value)[result]).toBeUndefined();
+  const inv = createExecuteToolInvocation("lookup", {
+    toolCallResult: value,
+    passthroughAttributes: getContentAttributes(result, "other", 3),
+  });
+  handler.executeTool(inv, () => {});
+  const attrs = exporter.getFinishedSpans()[0].attributes;
+  expect(attrs[result]).toBeUndefined();
+  expect(attrs["loongsuite.tool.call.result.limit_action"]).toBe("omitted");
+  expect(attrs["loongsuite.tool.call.result.original_length"]).toBeUndefined();
   expect(() =>
     handler.executeTool(createExecuteToolInvocation("lookup", { toolCallArguments: value }), () => {
       throw new Error("application");
@@ -251,11 +263,11 @@ it.each([
 ] as const)(
   "preserves the original length when tightening a tool prefix: %s",
   (raw, limit, expected) => {
-    vi.stubEnv(LENGTH, String(limit));
     const attributes = {
       ...getContentAttributes(args, raw, 5),
       ...getContentAttributes(result, raw, 5),
     };
+    vi.stubEnv(LENGTH, String(limit));
     handler.executeTool(createExecuteToolInvocation("lookup", { attributes }), () => {});
     const attrs = exporter.getFinishedSpans()[0].attributes;
     for (const key of [args, result]) {
@@ -287,25 +299,99 @@ it.each([undefined, "", "invalid", "4", "unlimited"])(
   },
 );
 
-it("keeps managed tool data ahead of passthrough and honors pre-limited fallback text", () => {
-  vi.stubEnv(LENGTH, "4");
-  const inv = createExecuteToolInvocation("lookup", {
-    toolCallArguments: "real",
-    passthroughAttributes: {
-      ...getContentAttributes(args, { data: "other" }, 4),
-      ...getContentAttributes(result, "12345 lines", 5),
+it.each([undefined, "", "invalid", "unlimited", "4"])(
+  "keeps fallback markers with the fallback value under %s",
+  (limit) => {
+    vi.stubEnv(LENGTH, limit);
+    const inv = createExecuteToolInvocation("lookup", {
+      toolCallArguments: "real",
+      passthroughAttributes: {
+        ...getContentAttributes(args, { data: "other" }, 4),
+        ...getContentAttributes(result, "12345 lines", 5),
+      },
+    });
+    handler.executeTool(inv, () => {});
+    const attrs = exporter.getFinishedSpans()[0].attributes;
+    expect(attrs["loongsuite.tool.call.arguments.limit_action"]).toBeUndefined();
+    expect(attrs["loongsuite.tool.call.arguments.original_length"]).toBeUndefined();
+    expect(attrs).toMatchObject({
+      [args]: "real",
+      [result]: limit === "4" ? "1234" : "12345",
+      "loongsuite.tool.call.result.original_length": 11,
+      "loongsuite.tool.call.result.limit_action": "truncated",
+    });
+  },
+);
+
+it.each(["SPAN_ONLY", "NO_CONTENT"])("reads tool fields in legacy order under %s", (mode) => {
+  vi.stubEnv(LENGTH, undefined);
+  vi.stubEnv(CAPTURE, mode);
+  const calls: string[] = [];
+  handler.executeTool({
+    toolName: "lookup",
+    toolCallArguments: {
+      toJSON() {
+        calls.push("serialize");
+        return {};
+      },
     },
-  });
-  handler.executeTool(inv, () => {});
+    get toolCallResult() {
+      calls.push("read");
+      return "result";
+    },
+  }, () => {});
+  expect(calls).toEqual(mode === "SPAN_ONLY" ? ["read", "serialize"] : ["read"]);
+});
+
+it.each([[160, 90], [90, 160]])("applies the tighter message budget before serialization (%i, %i)", (local, env) => {
+  vi.stubEnv(LENGTH, String(env));
+  const history = [user("old".repeat(100)), user("middle"), user("latest")];
+  const answer = [{ role: "assistant", parts: [text("answer".repeat(100))] }];
+  const instructions = [text("rules".repeat(100))];
+  const attributes = {
+    ...getContentAttributes(input, history, local),
+    ...getContentAttributes(output, answer, local),
+    ...getContentAttributes(system, instructions, local),
+  };
+  handler.llm(createLLMInvocation({ attributes }), () => {});
   const attrs = exporter.getFinishedSpans()[0].attributes;
-  expect(attrs["loongsuite.tool.call.arguments.limit_action"]).toBeUndefined();
-  expect(attrs["loongsuite.tool.call.arguments.original_length"]).toBeUndefined();
-  expect(attrs).toMatchObject({
-    [args]: "real",
-    [result]: "1234",
-    "loongsuite.tool.call.result.original_length": 11,
-    "loongsuite.tool.call.result.limit_action": "truncated",
+  expect(attrs[input]).toBe(JSON.stringify(history.slice(-1)));
+  expect(JSON.parse(String(attrs[output]))[0].parts[0].content).toMatch(/^answer/);
+  expect(JSON.parse(String(attrs[system]))[0].content).toMatch(/^rules/);
+  for (const [key, source] of [[input, history], [output, answer], [system, instructions]] as const) {
+    const prefix = key.replace("gen_ai.", "loongsuite.");
+    expect(String(attrs[key]).length).toBeLessThanOrEqual(90);
+    expect(attrs[prefix + ".original_length"]).toBe(JSON.stringify(source).length);
+    expect(attrs[prefix + ".limit_action"]).toBe("truncated");
+  }
+});
+
+it.skipIf(!globalThis.gc)("releases oversized tool text while spans wait for export", async () => {
+  vi.stubEnv(LENGTH, "4096");
+  const provider = new BasicTracerProvider({
+    spanProcessors: [new BatchSpanProcessor(exporter, { scheduledDelayMillis: 60000 })],
   });
+  const batch = new ExtendedTelemetryHandler({ tracerProvider: provider });
+  const heap = () => {
+    globalThis.gc!();
+    return process.memoryUsage().heapUsed;
+  };
+  const enqueue = (i: number) => batch.executeTool(createExecuteToolInvocation("lookup", {
+    toolCallResult: "😀" + i + "x".repeat(512 * 1024),
+  }), () => {});
+  try {
+    const start = heap();
+    for (let i = 0; i < 24; i++) enqueue(i);
+    await new Promise((resolve) => setImmediate(resolve));
+    const retained = heap() - start;
+    expect(exporter.getFinishedSpans()).toHaveLength(0);
+    await provider.forceFlush();
+    expect(exporter.getFinishedSpans()).toHaveLength(24);
+    expect(exporter.getFinishedSpans()[0].attributes[result]).toBe("😀0" + "x".repeat(4093));
+    expect(retained).toBeLessThan(8 * 1024 * 1024);
+  } finally {
+    await provider.shutdown();
+  }
 });
 
 it("fits complete emoji after an escape", () => {

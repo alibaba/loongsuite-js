@@ -37,6 +37,7 @@ const rows = {};
 const integers = "[" + "12345, ".repeat(999999) + "12345]";
 for (const [name, run, iterations] of [
   ["short tool", tool("ok"), 1000],
+  ["1 MiB tool", tool("x".repeat(1024 * 1024)), 100],
   ["1M integers", tool(integers), 1],
   ["1M overridden", tool(integers, { "gen_ai.tool.call.result": "ok" }), 50],
   ["bracketed text", tool("[2026-12-25] " + "x".repeat(8192) + " [ok]"), 100],

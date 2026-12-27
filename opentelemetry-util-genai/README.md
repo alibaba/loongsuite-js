@@ -234,7 +234,7 @@ This library follows the [OpenTelemetry GenAI Semantic Conventions](https://open
 
 ### Span attributes
 
-- `getContentAttributes(key, value, limit?)` — Format captured content for a span. Pass message arrays before serialization to preserve message boundaries.
+- `getContentAttributes(key, value, limit?)` — Format captured content using the smaller of `limit` and the environment setting. Pass message arrays before serialization to preserve message boundaries.
 
 ## Event Log → Trace conversion
 

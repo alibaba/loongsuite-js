@@ -240,15 +240,19 @@ export function applyExecuteToolFinishAttributes(
     attrs[GEN_AI_SKILL_DESCRIPTION] = invocation.skillDescription;
   }
 
+  // Legacy callers read both fields before checking capture or serializing either one.
+  const limit = getContentLengthLimit();
+  const data = limit ? invocation : {
+    toolCallArguments: invocation.toolCallArguments,
+    toolCallResult: invocation.toolCallResult,
+  };
   if (shouldCaptureContentInSpan()) {
-    const { attributes } = invocation;
-    const limit = getContentLengthLimit();
+    const attributes = limit && invocation.attributes;
     for (const { key, action, source } of toolFields) {
-      // Preserve legacy serialization when the limit is unset.
-      if (limit && attributes && (Object.hasOwn(attributes, key) || attributes[action] === "omitted")) {
+      if (attributes && (Object.hasOwn(attributes, key) || attributes[action] === "omitted")) {
         continue;
       }
-      const value = invocation[source];
+      const value = data[source];
       if (value != null) Object.assign(attrs, formatContent(key, value, limit));
     }
   }
