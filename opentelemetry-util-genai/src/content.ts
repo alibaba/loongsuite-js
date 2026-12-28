@@ -207,12 +207,18 @@ function encode(value: unknown, limit: number): [string, number] {
 
 const textEnvelope = JSON.stringify({ role: "", parts: [{ type: "text", content: "" }] }).length;
 
-function messages(key: Field, list: Item[], limit: number): Attributes {
+function messages(
+  key: Field,
+  count: number,
+  itemAt: (index: number) => Item,
+  limit: number,
+  originalLength?: number,
+): Attributes {
   const recent = key === GEN_AI_INPUT_MESSAGES;
   const kept: string[] = [];
   let length = 2;
-  for (let i = 0; i < list.length; i++) {
-    const item = list[recent ? list.length - i - 1 : i];
+  for (let i = 0; i < count; i++) {
+    const item = itemAt(recent ? count - i - 1 : i);
     // Count discarded single-text inputs without serializing each message.
     if (recent && i && length > limit && Array.isArray(item.parts) && item.parts.length === 1) {
       const part = item.parts[0];
@@ -232,11 +238,26 @@ function messages(key: Field, list: Item[], limit: number): Attributes {
       const text = fitText(item, limit - 2);
       if (text) kept.push(text);
     }
+    if (originalLength !== undefined && length > limit) break;
   }
   if (recent) kept.reverse();
   const value = "[" + kept.join(",") + "]";
   if (length <= limit) return { [key]: value };
-  return limited(key, length, kept.length ? value : undefined);
+  return limited(key, originalLength ?? length, kept.length ? value : undefined);
+}
+
+/** Exact encoded size without retaining a serialized copy of the message. */
+export function measureMessage(item: Item): number {
+  return encode(item, 0)[1];
+}
+
+export function formatInputMessagePrefix(
+  count: number,
+  itemAt: (index: number) => Item,
+  originalLength: number,
+  limit: number,
+): Attributes {
+  return messages(GEN_AI_INPUT_MESSAGES, count, itemAt, limit, originalLength);
 }
 
 /** Apply both limits while messages are still structured. Callers control capture. */
@@ -252,7 +273,7 @@ export function formatContent(key: Field, value: unknown, limit: number | undefi
       return { [key]: typeof value === "string" ? value : genAiJsonDumps(value) };
     }
     if (Array.isArray(value) && !key.startsWith("gen_ai.tool.")) {
-      return messages(key, value, limit);
+      return messages(key, value.length, (index) => value[index], limit);
     }
     if (typeof value !== "string") {
       const [json, size] = encode(value, limit);

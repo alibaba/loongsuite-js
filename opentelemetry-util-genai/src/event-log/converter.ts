@@ -15,6 +15,8 @@
 import { type Context } from "@opentelemetry/api";
 import { getExtendedTelemetryHandler, type ExtendedTelemetryHandler } from "../extended-handler.js";
 import type { InputMessage } from "../types.js";
+import { TelemetryHandler } from "../handler.js";
+import { streamInputs, type StreamInputSnapshot } from "../span-utils.js";
 import {
   EventLogConversionError,
   EventName,
@@ -254,7 +256,7 @@ export function convertStep(
   agentCtx: Context | undefined,
   turnSysInstr: Parameters<typeof buildLlmInvocation>[2],
   turnToolDefs: Parameters<typeof buildLlmInvocation>[3],
-  accumulatedMap: Map<EventLogRecord, InputMessage[]>,
+  accumulatedMap: ReadonlyMap<EventLogRecord, InputMessage[] | StreamInputSnapshot>,
   common: TurnCommon,
   warnings: string[],
   _strict: boolean,
@@ -297,7 +299,7 @@ function convertLlmPair(
   parentCtx: Context | undefined,
   turnSysInstr: Parameters<typeof buildLlmInvocation>[2],
   turnToolDefs: Parameters<typeof buildLlmInvocation>[3],
-  accumulatedMap: Map<EventLogRecord, InputMessage[]>,
+  accumulatedMap: ReadonlyMap<EventLogRecord, InputMessage[] | StreamInputSnapshot>,
   common: TurnCommon,
 ): number {
   // Skip degenerate pair with nothing.
@@ -314,7 +316,14 @@ function convertLlmPair(
   if (endMs < startMs) endMs = startMs;
 
   const accumulated = pair.request ? accumulatedMap.get(pair.request) : undefined;
-  const llmInv = buildLlmInvocation(pair, accumulated, turnSysInstr, turnToolDefs, common);
+  const streamInput = accumulated && !Array.isArray(accumulated) ? accumulated : undefined;
+  // Custom LLM handlers continue receiving the ordinary mutable snapshot.
+  const lazyInput = streamInput && handler.startLlm === TelemetryHandler.prototype.startLlm &&
+    handler.stopLlm === TelemetryHandler.prototype.stopLlm ? streamInput : undefined;
+  const inputMessages = Array.isArray(accumulated) ? accumulated
+    : lazyInput ? [] : streamInput?.expose();
+  const llmInv = buildLlmInvocation(pair, inputMessages, turnSysInstr, turnToolDefs, common);
+  if (lazyInput) streamInputs.set(llmInv, lazyInput);
   handler.startLlm(llmInv, parentCtx, startMs);
   handler.stopLlm(llmInv, endMs);
   return 1;

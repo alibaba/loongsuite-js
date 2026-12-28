@@ -7,6 +7,11 @@
 - 支持通过 `OTEL_INSTRUMENTATION_GENAI_MESSAGE_CONTENT_MAX_LENGTH` 分别限制
   Span 上的工具参数、工具结果、模型输入输出和系统指令长度。未设置时沿用原有行为。
 
+### Performance
+
+- 配置消息长度上限时，流式转换复用历史输入的 JSON 长度和 URI 元数据，
+  只格式化可能保留的尾部消息。
+
 ## 0.1.1 (2026-08-15)
 
 ### Compatibility
