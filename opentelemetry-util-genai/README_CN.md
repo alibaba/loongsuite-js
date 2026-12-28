@@ -129,6 +129,18 @@ handler.memory(createMemoryInvocation("search", { userId: "user-1" }), (inv) => 
 | `OTEL_SEMCONV_STABILITY_OPT_IN` | 设为 `gen_ai_latest_experimental` 以启用实验性功能 | - |
 | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | 内容采集模式：`NO_CONTENT`、`SPAN_ONLY`、`EVENT_ONLY`、`SPAN_AND_EVENT` | `NO_CONTENT` |
 | `OTEL_INSTRUMENTATION_GENAI_EMIT_EVENT` | 是否发射 `gen_ai.client.inference.operation.details` 事件：`true`/`false` | 取决于内容采集模式 |
+| `OTEL_INSTRUMENTATION_GENAI_MESSAGE_CONTENT_MAX_LENGTH` | 每个 Span 内容属性的长度上限，支持正整数或 `unlimited` | 未设置 |
+
+### Span 内容长度限制
+
+在 `SPAN_ONLY` 或 `SPAN_AND_EVENT` 模式下，设为 `4096` 表示每个属性最多保留 4096 个 UTF-16 码元，包含 JSON 结构和转义字符。
+未设置、留空或配置无效时沿用原有行为。此限制不影响事件。
+
+- 工具参数和结果保留文本前缀。JSON 压缩后仍超限时，省略该属性。
+- 输入保留最近的完整消息，输出和系统指令按原顺序保留。单条消息超限时，优先保留回答正文。
+
+例如，模型输出超限时，`loongsuite.output.messages.limit_action` 标明截断（`truncated`）或省略（`omitted`）。
+`loongsuite.output.messages.original_length` 记录截断或省略前的序列化长度。
 
 ## 支持的操作类型
 
@@ -180,6 +192,10 @@ handler.memory(createMemoryInvocation("search", { userId: "user-1" }), (inv) => 
 
 - `getTelemetryHandler(options?)` — 获取或创建默认的 `TelemetryHandler`
 - `getExtendedTelemetryHandler(options?)` — 获取或创建默认的 `ExtendedTelemetryHandler`
+
+### Span 属性
+
+- `getContentAttributes(key, value, limit?)` — 将已采集的内容转换为 Span 属性，同时设置 `limit` 和环境变量时取较小值。传入序列化前的消息数组可保留消息边界。
 
 ## Event Log → Trace 转换
 

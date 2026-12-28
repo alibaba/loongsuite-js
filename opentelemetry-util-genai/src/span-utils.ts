@@ -14,6 +14,13 @@
 
 import type { Span, Context } from "@opentelemetry/api";
 import { SpanStatusCode, propagation } from "@opentelemetry/api";
+import {
+  contentFields,
+  formatContent,
+  getContentAttributes,
+  getContentLengthLimit,
+  limitText,
+} from "./content.js";
 import type {
   LLMInvocation,
   GenAIError,
@@ -67,6 +74,7 @@ import {
 import {
   isExperimentalMode,
   getContentCapturingMode,
+  shouldCaptureContentInSpan,
   shouldEmitEvent,
   genAiJsonDumps,
 } from "./utils.js";
@@ -294,19 +302,13 @@ export function getLlmMessagesAttributesForSpan(
   outputMessages: OutputMessage[],
   systemInstruction?: MessagePart[] | null,
 ): Record<string, unknown> {
-  if (!isExperimentalMode()) return {};
-  const mode = getContentCapturingMode();
-  if (
-    mode !== ContentCapturingMode.SPAN_ONLY &&
-    mode !== ContentCapturingMode.SPAN_AND_EVENT
-  ) {
-    return {};
-  }
+  if (!shouldCaptureContentInSpan()) return {};
 
   const attrs: Record<string, unknown> = {};
   if (inputMessages.length) {
-    attrs[GEN_AI_INPUT_MESSAGES] = genAiJsonDumps(
-      inputMessages.map(inputMessageToDict),
+    Object.assign(
+      attrs,
+      getContentAttributes(GEN_AI_INPUT_MESSAGES, inputMessages.map(inputMessageToDict)),
     );
     const inputMultimodalMetadata = extractUriMetadata(inputMessages);
     if (inputMultimodalMetadata.length) {
@@ -316,8 +318,9 @@ export function getLlmMessagesAttributesForSpan(
     }
   }
   if (outputMessages.length) {
-    attrs[GEN_AI_OUTPUT_MESSAGES] = genAiJsonDumps(
-      outputMessages.map(outputMessageToDict),
+    Object.assign(
+      attrs,
+      getContentAttributes(GEN_AI_OUTPUT_MESSAGES, outputMessages.map(outputMessageToDict)),
     );
     const outputMultimodalMetadata = extractUriMetadata(outputMessages);
     if (outputMultimodalMetadata.length) {
@@ -327,8 +330,9 @@ export function getLlmMessagesAttributesForSpan(
     }
   }
   if (systemInstruction?.length) {
-    attrs[GEN_AI_SYSTEM_INSTRUCTIONS] = genAiJsonDumps(
-      systemInstruction.map(messagePartToDict),
+    Object.assign(
+      attrs,
+      getContentAttributes(GEN_AI_SYSTEM_INSTRUCTIONS, systemInstruction.map(messagePartToDict)),
     );
   }
   return attrs;
@@ -464,6 +468,46 @@ export function applyPassthroughAttributes(
   }
 }
 
+/** Apply explicit overrides and fill-only passthrough without bypassing the limit. */
+export function applySpanOverrides(
+  attrs: Record<string, unknown>,
+  { attributes, passthroughAttributes }: Pick<LLMInvocation, "attributes" | "passthroughAttributes">,
+): void {
+  if (!passthroughAttributes && !Object.keys(attributes ?? {}).length) return;
+  if (attributes) Object.assign(attrs, attributes);
+  const limit = getContentLengthLimit();
+  const managed = passthroughAttributes && new Set(Object.keys(attrs));
+  applyPassthroughAttributes(attrs, passthroughAttributes);
+  for (const { key, action, original } of contentFields) {
+    const override = attributes && Object.hasOwn(attributes, key);
+    // Keep the winning value and its markers together, even without an env limit.
+    if (override || attributes?.[action] === "omitted") {
+      if (attributes?.[action] == null) delete attrs[action];
+      if (attributes?.[original] == null) delete attrs[original];
+    } else if (managed?.has(key) || managed?.has(action)) {
+      if (!managed.has(action)) delete attrs[action];
+      if (!managed.has(original)) delete attrs[original];
+    } else if (!passthroughAttributes || !Object.hasOwn(passthroughAttributes, key)) continue;
+    if (attrs[action] === "omitted") delete attrs[key];
+    if (!limit || limit === Infinity) continue;
+    const value = attrs[key];
+    if (Array.isArray(value)) {
+      if (!shouldCaptureContentInSpan()) continue;
+      if (!override && value.some((v) => v != null && typeof v === "object")) continue;
+    } else if (typeof value !== "string" || value.length <= limit) continue;
+
+    // A truncated tool prefix may look like a JSON scalar.
+    const truncated = attrs[action] === "truncated";
+    const length = attrs[original];
+    const limited = truncated && key.startsWith("gen_ai.tool.") && typeof value === "string"
+      ? limitText(key, value, limit)
+      : formatContent(key, value, limit);
+    if (truncated && typeof length === "number") limited[original] = length;
+    delete attrs[key];
+    Object.assign(attrs, limited);
+  }
+}
+
 /** Common attributes carried across GenAI spans via OTel Baggage. */
 interface CommonGenAiAttrs {
   agentName?: string | null;
@@ -548,10 +592,7 @@ export function applyLlmFinishAttributes(
     getToolDefinitionsForSpan(invocation.toolDefinitions),
   );
   applyCommonGenAiAttributes(attrs, invocation);
-  if (invocation.attributes) {
-    Object.assign(attrs, invocation.attributes);
-  }
-  applyPassthroughAttributes(attrs, invocation.passthroughAttributes);
+  applySpanOverrides(attrs, invocation);
 
   span.setAttributes(attrs as Record<string, string | number | boolean>);
 }

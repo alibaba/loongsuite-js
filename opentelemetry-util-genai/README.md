@@ -129,6 +129,21 @@ handler.memory(createMemoryInvocation("search", { userId: "user-1" }), (inv) => 
 | `OTEL_SEMCONV_STABILITY_OPT_IN` | Set to `gen_ai_latest_experimental` to enable experimental features | - |
 | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | Content capturing mode: `NO_CONTENT`, `SPAN_ONLY`, `EVENT_ONLY`, `SPAN_AND_EVENT` | `NO_CONTENT` |
 | `OTEL_INSTRUMENTATION_GENAI_EMIT_EVENT` | Whether to emit `gen_ai.client.inference.operation.details` events: `true`/`false` | Based on content mode |
+| `OTEL_INSTRUMENTATION_GENAI_MESSAGE_CONTENT_MAX_LENGTH` | Per-attribute span content limit (positive integer or `unlimited`) | Unset |
+
+### Span content limits
+
+In `SPAN_ONLY` or `SPAN_AND_EVENT` mode, a limit of `4096` allows 4,096 UTF-16
+code units per attribute, including JSON syntax and escapes. Unset, empty or
+invalid values preserve existing behavior. The limit does not affect events.
+
+- Tool arguments and results keep a text prefix. JSON is compacted, then
+  omitted if it still exceeds the limit.
+- Inputs keep the latest complete messages. Outputs and system instructions
+  keep their order. For oversized messages, answers take priority over reasoning.
+
+For example, `loongsuite.output.messages.limit_action` reports `truncated` or
+`omitted`, and `loongsuite.output.messages.original_length` records the original serialized length.
 
 ## Multimodal messages
 
@@ -216,6 +231,10 @@ This library follows the [OpenTelemetry GenAI Semantic Conventions](https://open
 
 - `getTelemetryHandler(options?)` — Get or create the default `TelemetryHandler`
 - `getExtendedTelemetryHandler(options?)` — Get or create the default `ExtendedTelemetryHandler`
+
+### Span attributes
+
+- `getContentAttributes(key, value, limit?)` — Format captured content using the smaller of `limit` and the environment setting. Pass message arrays before serialization to preserve message boundaries.
 
 ## Event Log → Trace conversion
 

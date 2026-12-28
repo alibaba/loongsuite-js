@@ -78,6 +78,7 @@ export {
 } from "./extended-handler.js";
 
 // Utilities
+export { getContentAttributes, getContentLengthLimit } from "./content.js";
 export {
   isExperimentalMode,
   getContentCapturingMode,

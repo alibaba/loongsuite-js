@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import type { Span } from "@opentelemetry/api";
+import { formatContent, getContentLengthLimit, markers } from "./content.js";
 import type { GenAIError } from "./types.js";
 import { ContentCapturingMode } from "./types.js";
 import type {
@@ -92,7 +93,7 @@ import {
 } from "./semconv/gen-ai-extended-attributes.js";
 import {
   applyCommonGenAiAttributes,
-  applyPassthroughAttributes,
+  applySpanOverrides,
   getLlmMessagesAttributesForSpan,
   getToolDefinitionsForSpan,
   type EventLogger,
@@ -196,27 +197,10 @@ export function applyCreateAgentFinishAttributes(
 
 // ==================== Execute Tool ====================
 
-function getToolCallDataAttributes(
-  toolCallArguments: unknown,
-  toolCallResult: unknown,
-): Record<string, unknown> {
-  if (!isExperimentalMode() || !shouldCaptureContentInSpan()) return {};
-
-  const attrs: Record<string, unknown> = {};
-  if (toolCallArguments != null) {
-    attrs[GEN_AI_TOOL_CALL_ARGUMENTS] =
-      typeof toolCallArguments === "string"
-        ? toolCallArguments
-        : genAiJsonDumps(toolCallArguments);
-  }
-  if (toolCallResult != null) {
-    attrs[GEN_AI_TOOL_CALL_RESULT] =
-      typeof toolCallResult === "string"
-        ? toolCallResult
-        : genAiJsonDumps(toolCallResult);
-  }
-  return attrs;
-}
+const toolFields = [
+  { ...markers(GEN_AI_TOOL_CALL_ARGUMENTS), source: "toolCallArguments" },
+  { ...markers(GEN_AI_TOOL_CALL_RESULT), source: "toolCallResult" },
+] as const;
 
 export function applyExecuteToolFinishAttributes(
   span: Span,
@@ -256,18 +240,24 @@ export function applyExecuteToolFinishAttributes(
     attrs[GEN_AI_SKILL_DESCRIPTION] = invocation.skillDescription;
   }
 
-  Object.assign(
-    attrs,
-    getToolCallDataAttributes(
-      invocation.toolCallArguments,
-      invocation.toolCallResult,
-    ),
-  );
-  applyCommonGenAiAttributes(attrs, invocation);
-  if (invocation.attributes) {
-    Object.assign(attrs, invocation.attributes);
+  // Legacy callers read both fields before checking capture or serializing either one.
+  const limit = getContentLengthLimit();
+  const data = limit ? invocation : {
+    toolCallArguments: invocation.toolCallArguments,
+    toolCallResult: invocation.toolCallResult,
+  };
+  if (shouldCaptureContentInSpan()) {
+    const attributes = limit && invocation.attributes;
+    for (const { key, action, source } of toolFields) {
+      if (attributes && (Object.hasOwn(attributes, key) || attributes[action] === "omitted")) {
+        continue;
+      }
+      const value = data[source];
+      if (value != null) Object.assign(attrs, formatContent(key, value, limit));
+    }
   }
-  applyPassthroughAttributes(attrs, invocation.passthroughAttributes);
+  applyCommonGenAiAttributes(attrs, invocation);
+  applySpanOverrides(attrs, invocation);
 
   span.setAttributes(attrs as Record<string, string | number | boolean>);
 }
@@ -413,10 +403,7 @@ export function applyInvokeAgentFinishAttributes(
     getToolDefinitionsForSpan(invocation.toolDefinitions),
   );
   applyCommonGenAiAttributes(attrs, invocation);
-  if (invocation.attributes) {
-    Object.assign(attrs, invocation.attributes);
-  }
-  applyPassthroughAttributes(attrs, invocation.passthroughAttributes);
+  applySpanOverrides(attrs, invocation);
 
   span.setAttributes(attrs as Record<string, string | number | boolean>);
 }
@@ -646,10 +633,7 @@ export function applyEntryFinishAttributes(
     ),
   );
   applyCommonGenAiAttributes(attrs, invocation);
-  if (invocation.attributes) {
-    Object.assign(attrs, invocation.attributes);
-  }
-  applyPassthroughAttributes(attrs, invocation.passthroughAttributes);
+  applySpanOverrides(attrs, invocation);
 
   span.setAttributes(attrs as Record<string, string | number | boolean>);
 }
@@ -674,10 +658,7 @@ export function applyReactStepFinishAttributes(
     attrs[GEN_AI_REACT_ROUND] = invocation.round;
   }
   applyCommonGenAiAttributes(attrs, invocation);
-  if (invocation.attributes) {
-    Object.assign(attrs, invocation.attributes);
-  }
-  applyPassthroughAttributes(attrs, invocation.passthroughAttributes);
+  applySpanOverrides(attrs, invocation);
 
   span.setAttributes(attrs as Record<string, string | number | boolean>);
 }

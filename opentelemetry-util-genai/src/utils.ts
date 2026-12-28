@@ -99,7 +99,7 @@ export function shouldEmitEvent(): boolean {
   );
 }
 
-function bufferToBase64(value: unknown): unknown {
+export function bufferToBase64(value: unknown): unknown {
   if (value instanceof Uint8Array || Buffer.isBuffer(value)) {
     return Buffer.from(value).toString("base64");
   }
