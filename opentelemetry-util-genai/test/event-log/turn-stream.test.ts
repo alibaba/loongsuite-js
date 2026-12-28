@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -8,6 +8,7 @@ import {
   SimpleSpanProcessor,
   type ReadableSpan,
 } from "@opentelemetry/sdk-trace-base";
+import type { LLMInvocation } from "../../src/types.js";
 import { ExtendedTelemetryHandler } from "../../src/extended-handler.js";
 import { convertEventLogToTrace } from "../../src/event-log/converter.js";
 import { createTurnStreamSession } from "../../src/event-log/turn-stream.js";
@@ -22,6 +23,7 @@ import {
   GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
   GEN_AI_USAGE_TOTAL_TOKENS,
   GEN_AI_INPUT_MESSAGES,
+  GEN_AI_INPUT_MULTIMODAL_METADATA,
   GEN_AI_RESPONSE_ID,
   GEN_AI_SYSTEM_INSTRUCTIONS,
   GEN_AI_TOOL_DEFINITIONS,
@@ -617,5 +619,108 @@ describe("TurnStreamSession", () => {
     expect(s.open).toBe(false);
     expect(r.spanCount).toBe(s.spanCount);
     expect(r.spanCount).toBeGreaterThanOrEqual(6); // ENTRY+AGENT+2 STEP+2 LLM
+  });
+});
+
+describe("TurnStreamSession — accumulated LLM input", () => {
+  const LIMIT = "OTEL_INSTRUMENTATION_GENAI_MESSAGE_CONTENT_MAX_LENGTH";
+  const inputKeys = [
+    GEN_AI_INPUT_MESSAGES,
+    "loongsuite.input.messages.limit_action",
+    "loongsuite.input.messages.original_length",
+    GEN_AI_INPUT_MULTIMODAL_METADATA,
+  ];
+  const text = (content: string) => ({ role: "user", parts: [{ type: "text", content }] });
+
+  function inputAttributes(spans: ReadableSpan[]) {
+    return byKind(spans, GenAiSpanKindValues.LLM).map(({ attributes }) =>
+      inputKeys.map((key) => attributes[key]),
+    );
+  }
+
+  it.each([undefined, "unlimited", "256", "70", "1"])(
+    "matches ordinary formatting with a content limit of %s",
+    async (limit) => {
+      vi.stubEnv(LIMIT, limit);
+      try {
+        const records = nStepTurn(5);
+        const uri = { role: "user", parts: [{
+          type: "uri", uri: "https://example.test/input", mimeType: "image/png", modality: "image",
+        }] };
+        const longText = text('🧪\t"\n\\\ud800'.repeat(80));
+        const recent = text("recent 🧪");
+
+        records[0]!["gen_ai.input.messages_delta"] = JSON.stringify([uri]);
+        records[2]!["gen_ai.input.messages_delta"] = JSON.stringify([longText]);
+        // The full snapshot wins for this request. Its delta still contributes
+        // to later requests, including those that carry no delta.
+        records[4]!["gen_ai.input.messages"] = JSON.stringify([text("full snapshot")]);
+        records[4]!["gen_ai.input.messages_delta"] = JSON.stringify([recent]);
+        delete records[6]!["gen_ai.input.messages_delta"];
+        records[8]!["gen_ai.input.messages_delta"] = JSON.stringify([text("latest")]);
+
+        const batch = inputAttributes((await runBatch(records)).spans);
+        const stream = inputAttributes((await runStream(records.map((record) => [record]))).spans);
+        expect(stream).toEqual(batch);
+        expect(stream[0]![3]).toContain("image/png");
+        expect(stream[2]![3]).toBeUndefined();
+        expect(stream[3]![3]).toContain("image/png");
+
+        if (limit === "70") {
+          const [prefix, action, originalLength] = stream[1]!;
+          expect(action).toBe("truncated");
+          expect(originalLength).toBe(JSON.stringify([{
+            role: uri.role, parts: [{
+              type: "uri", uri: "https://example.test/input", modality: "image", mime_type: "image/png",
+            }],
+          }, longText]).length);
+          const kept = JSON.parse(String(prefix))[0].parts[0].content as string;
+          expect(kept.length).toBeGreaterThan(0);
+          expect(longText.parts[0]!.content.startsWith(kept)).toBe(true);
+          expect(kept.endsWith("\ud83e")).toBe(false);
+          expect(JSON.parse(String(stream[3]![0]))).toEqual([recent]);
+        } else if (limit === "1") {
+          expect(stream[1]!.slice(0, 2)).toEqual([undefined, "omitted"]);
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("continues reading mutable parts from pre-parsed event records and custom handlers", async () => {
+    vi.stubEnv(LIMIT, "1024");
+    try {
+      const records = nStepTurn(3);
+      const first = text("first");
+      const second = text("second");
+      records[0]!["gen_ai.input.messages_delta"] = JSON.stringify([first]);
+      records[2]!["gen_ai.input.messages_delta"] = [second];
+
+      const { provider, handler, exporter } = makeHarness();
+      const originalStart = handler.startLlm.bind(handler);
+      handler.startLlm = (invocation: LLMInvocation, parent, startTime) => {
+        const part = invocation.inputMessages?.[0]?.parts[0];
+        if (invocation.responseId === "r1" && part?.type === "text") {
+          part.content = "edited by handler";
+        }
+        return originalStart(invocation, parent, startTime);
+      };
+
+      const session = createTurnStreamSession({ handler, graceSteps: 0 });
+      session.push(records.slice(0, 2));
+      session.push(records.slice(2, 4));
+      session.push(records.slice(4, 6));
+      second.parts[0]!.content = "edited by caller";
+      session.end();
+      await provider.forceFlush();
+      const attrs = inputAttributes(exporter.getFinishedSpans());
+      expect(JSON.parse(String(attrs[2]![0]))).toEqual([
+        text("edited by handler"), text("edited by caller"), text("m3"),
+      ]);
+      await provider.shutdown();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

@@ -18,6 +18,8 @@ import {
   type ExtendedTelemetryHandler,
 } from "../extended-handler.js";
 import type { InputMessage } from "../types.js";
+import type { StreamInputSnapshot } from "../span-utils.js";
+import { StreamInputHistory } from "./stream-input-history.js";
 import type { EntryInvocation, InvokeAgentInvocation } from "../extended-types.js";
 import {
   EventLogConversionError,
@@ -154,7 +156,7 @@ export class TurnStreamSession {
   // Turn-level aggregates written back to ENTRY/AGENT at end().
   private readonly usageAcc: ResponseUsageAcc = newResponseUsageAcc();
   private lastResponseRecord: EventLogRecord | null = null;
-  private readonly accumMessages: InputMessage[] = []; // running delta accumulation
+  private readonly inputHistory = new StreamInputHistory();
   private earliestMs = Number.POSITIVE_INFINITY; // min time over ALL records seen
   private maxEndMs = 0;
   private _spanCount = 0;
@@ -484,14 +486,15 @@ export class TurnStreamSession {
    */
   private buildStepAccumulatedMessages(
     stepRecords: EventLogRecord[],
-  ): Map<EventLogRecord, InputMessage[]> {
-    const map = new Map<EventLogRecord, InputMessage[]>();
+  ): Map<EventLogRecord, InputMessage[] | StreamInputSnapshot> {
+    const map = new Map<EventLogRecord, InputMessage[] | StreamInputSnapshot>();
     for (const r of stepRecords) {
       if (r["event.name"] !== EventName.LLM_REQUEST) continue;
       const full = parseInputMessages(r["gen_ai.input.messages"]);
-      const delta = parseInputMessages(r["gen_ai.input.messages_delta"]);
-      if (delta) this.accumMessages.push(...delta);
-      map.set(r, full ?? [...this.accumMessages]);
+      const rawDelta = r["gen_ai.input.messages_delta"];
+      const delta = parseInputMessages(rawDelta);
+      if (delta) this.inputHistory.append(delta, typeof rawDelta === "string");
+      map.set(r, full ?? this.inputHistory.snapshot());
     }
     return map;
   }
@@ -520,7 +523,7 @@ export class TurnStreamSession {
     this.childRecordsByCallId.clear();
     this.finalizedStepIds.clear();
     this.finalizedToolCallIds.clear();
-    this.accumMessages.length = 0;
+    this.inputHistory.clear();
     this.entryInv = null;
     this.agentInv = null;
     this.agentCtx = undefined;

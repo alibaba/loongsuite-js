@@ -242,7 +242,7 @@ function messagePartToDict(part: MessagePart): Record<string, unknown> {
   return { value: part };
 }
 
-function inputMessageToDict(
+export function inputMessageToDict(
   msg: InputMessage,
 ): Record<string, unknown> {
   return {
@@ -261,7 +261,7 @@ function outputMessageToDict(
   };
 }
 
-function extractUriMetadata(
+export function extractUriMetadata(
   messages: Array<InputMessage | OutputMessage>,
 ): Record<string, unknown>[] {
   const metadata: Record<string, unknown>[] = [];
@@ -297,15 +297,28 @@ function extractUriMetadata(
   return metadata;
 }
 
+/** An internal view of append-only event-log input at a specific request. */
+export interface StreamInputSnapshot {
+  messages(): InputMessage[];
+  expose(): InputMessage[];
+  spanAttributes(limit: number): Record<string, unknown> | undefined;
+}
+
+export const streamInputs = new WeakMap<LLMInvocation, StreamInputSnapshot>();
+
 export function getLlmMessagesAttributesForSpan(
   inputMessages: InputMessage[],
   outputMessages: OutputMessage[],
   systemInstruction?: MessagePart[] | null,
+  streamInput?: StreamInputSnapshot,
 ): Record<string, unknown> {
   if (!shouldCaptureContentInSpan()) return {};
 
-  const attrs: Record<string, unknown> = {};
-  if (inputMessages.length) {
+  const limit = streamInput && getContentLengthLimit();
+  const prepared = limit && limit !== Infinity ? streamInput?.spanAttributes(limit) : undefined;
+  const attrs: Record<string, unknown> = prepared ?? {};
+  if (streamInput && !prepared) inputMessages = streamInput.messages();
+  if (inputMessages.length && !prepared) {
     Object.assign(
       attrs,
       getContentAttributes(GEN_AI_INPUT_MESSAGES, inputMessages.map(inputMessageToDict)),
@@ -389,10 +402,9 @@ export function maybeEmitLlmEvent(
     mode === ContentCapturingMode.EVENT_ONLY ||
     mode === ContentCapturingMode.SPAN_AND_EVENT
   ) {
-    if (invocation.inputMessages?.length) {
-      attrs[GEN_AI_INPUT_MESSAGES] = invocation.inputMessages.map(
-        inputMessageToDict,
-      );
+    const inputMessages = streamInputs.get(invocation)?.expose() ?? invocation.inputMessages;
+    if (inputMessages?.length) {
+      attrs[GEN_AI_INPUT_MESSAGES] = inputMessages.map(inputMessageToDict);
     }
     if (invocation.outputMessages?.length) {
       attrs[GEN_AI_OUTPUT_MESSAGES] = invocation.outputMessages.map(
@@ -585,6 +597,7 @@ export function applyLlmFinishAttributes(
       invocation.inputMessages ?? [],
       invocation.outputMessages ?? [],
       invocation.systemInstruction,
+      streamInputs.get(invocation),
     ),
   );
   Object.assign(
